@@ -97,27 +97,27 @@ with open(result_path, "w", encoding="utf-8") as f:
 
 ---
 
-### 阶段1A — 噪音清洗（1次AI调用）
+### 阶段1A — 噪音清洗（1次AI调用，超500条时分片并行Agent）
 
 **目标**：识别出群聊中的无意义长文本噪音（转发段子、梗复制、学术名词堆砌、缝合怪），标记其消息编号，使其不参与后续所有分析。
 
 **操作步骤**：
 
-1. **必须先** `Read references/stage1a-noise-filter.md` 获取完整prompt模板。该文件包含4条真实噪音案例和上下文判断原则。
+1. **必须先** `Read references/stage1a-noise-filter.md` 获取完整prompt模板。
 
-2. 将 `{MESSAGES_TEXT}` 替换为阶段0输出的格式化文本（`filepath` 中的内容），填入prompt模板。
+2. **判断是否需要分片**：
+   - 消息量 ≤ 500条 → 单次调用，将格式化文本填入prompt模板，直接获取 noise_msg_ids
+   - 消息量 > 500条 → 分片并行模式：按 CHUNK_SIZE=1000 切片（OVERLAP=100），每个分片一个Agent并行处理（使用相同prompt，不同消息块），汇总所有分片的 noise_msg_ids 并去重
 
-3. 调用AI，获取JSON输出。解析得到 `noise_msg_ids` 列表和 `noise_summary`。
+3. 调用AI（单次或并行Agent），获取JSON输出。解析得到 `noise_msg_ids` 列表和 `noise_summary`。
 
-4. 将 `noise_msg_ids` 保存（后续阶段1B、2、3都需要用到来跳过噪音消息）。
+4. 将 `noise_msg_ids` 保存。
 
 5. 输出摘要，声明"阶段1A完成，进入阶段1B..."。
 
-**参考文档**：`references/stage1a-noise-filter.md`
-
 ---
 
-### 阶段1B — 话题拆解 + 热力计算 + 登记表初建（1次AI调用）
+### 阶段1B — 话题拆解 + 热力计算 + 登记表初建（1次AI调用，超500条时分片并行Agent）
 
 **目标**：将清洗后的聊天记录拆分为独立话题，计算每个话题的热力值和AI权重，同时初建个人信息登记表。
 
@@ -125,20 +125,16 @@ with open(result_path, "w", encoding="utf-8") as f:
 
 1. **必须先** `Read references/stage1b-topic-split.md` 获取完整prompt模板。
 
-2. 准备输入数据：
-   - `{CHAT_LOG}` = 阶段0的格式化文本（但跳过 `noise_msg_ids` 中的消息行）
-   - 如果是分片模式B，按 `references/chunk-merge-algorithm.md` 的描述进行分片→逐片分析→合并→全局审视
+2. **判断是否需要分片**：
+   - 消息量 ≤ 500条 → 模式A（直接模式），单次调用处理全部消息
+   - 消息量 > 500条 → 模式B（分片并行模式）：
+     a) 按 CHUNK_SIZE=1000 切片（OVERLAP=100），**所有分片同时使用Agent并行处理**（参照 `references/chunk-merge-algorithm.md`）
+     b) 程序化合并跨分片边界话题（merge_utils.py）
+     c) 1次AI调用做全局一致性审视（校准heat_score、裁决跨分片矛盾）
 
-3. 调用AI，获取JSON输出。必须包含：
-   - `session_meta`：消息总数、噪音数、时间范围、参与人数、话题数
-   - `topics[]`：每个话题的完整信息（topic_id, topic_name, time_range, msg_count, participants, heat_score, ai_weight, key_message_ids, summary_hint（50-150字详细说明）, related_to, relation_type）
-   - `person_ledger[]`：初次登记的个人信息条目（person, field, value, source_msg_ids, status="unverified", context_confidence, context_assessment）
+3. 调用AI（单次或分片并行），获取JSON输出。
 
-4. 保存 `topics` 和 `person_ledger`（这是 ledger v1），供后续阶段使用。
-
-5. 输出摘要，声明"阶段1B完成，进入阶段1.5..."。
-
-**参考文档**：`references/stage1b-topic-split.md`、`references/person-ledger.md`
+4. 保存 `topics` 和 `person_ledger`（ledger v1）。
 
 ---
 
