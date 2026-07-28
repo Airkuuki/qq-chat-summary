@@ -58,12 +58,25 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 
 ### 第四部分：群友性格分析
 
-7. 从所有 personality_observations 中按发言人聚合（参照 references/personality-analysis.md）：
-   a) **性格标签**：consistent_traits 优先，single_observation 标注"[样本量=1]"
-   b) **典型行为模式**：汇总 behavior_pattern
-   c) **讨论角色倾向**：统计 role_in_discussion 分布
-   d) **语气特点**：汇总 tone
-   e) **性格画像**：2-3句话综合描述，每条描述附带 evidence_msg_ids
+7. 从所有 personality_observations 中按发言人聚合（参照 references/personality-analysis.md）。
+   **在不违反事实性约束的前提下，性格分析应尽可能详尽。**
+   
+   对每个发言人：
+   a) **性格标签**：consistent_traits 优先列出，single_observation 标注"[样本量=1]"。
+      每个trait附上一句简短的原文引述作为例证（标注消息编号）。
+   b) **典型行为模式**：汇总 behavior_pattern。对于多次观察到的模式，列举2-3个具体场景。
+      对于仅观察1次的模式，标注"[样本量=1]"。
+   c) **讨论角色倾向**：统计 role_in_discussion 分布（如：opinion_leader 3次/questioner 2次）。
+      描述其在不同角色中的表现差异。
+   d) **语气特点**：汇总 tone，描述其在不同话题中语气的连贯性或变化。
+   e) **性格画像**：综合上述所有信息，写出一个有深度的综合描述（6-7句话），
+      而非简单的形容词堆砌。
+      - 应涵盖该人在本次讨论中表现出的核心性格倾向
+      - 引用具体的言论或行为作为支撑（每条带 evidence_msg_ids）
+      - 如果性格观察中存在一贯模式（consistent_traits），重点描述
+      - 如果有矛盾观察（conflicting_traits），不回避，如实并列
+      - 如果仅1个话题的数据，标注"[样本量=1，基于话题X]"并相应降低确定性
+      - 不得使用星座/MBTI/血型/生肖等外部归类体系
 
 ### 第五部分：群友信息速查（附件）
 
