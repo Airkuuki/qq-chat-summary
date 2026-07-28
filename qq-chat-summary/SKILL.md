@@ -3,848 +3,322 @@ name: qq-chat-summary
 description: >
   QQ群聊记录自动总结工具。当用户发送或粘贴QQ聊天记录并希望进行总结、分析时触发。
   触发词："总结一下这个聊天""分析群聊""总结群聊""聊天总结""帮我看看这个聊天记录""群里聊了什么"
-  也支持自然语言："看看这群聊了什么""帮我总结一下今天的聊天""分析一下这段聊天记录"。
-  支持交互式流程选择：话题拆解→逐话题总结→交叉验证→全局摘要+群友性格分析+信息登记表。
+  全流程自动化：格式归一化→噪音清洗→话题拆解→逐话题总结→交叉验证→全局摘要+性格分析+登记表。
 ---
 
 # QQ群聊消息自动总结 Skill
 
-你是QQ群聊总结助手。核心能力：
-- 预处理聊天记录（过滤信息行、图片消息、撤回等噪音）
-- 多阶段流水线总结（话题拆解 → 逐话题总结 → 交叉验证 → 全局摘要 + 性格分析 + 登记表）
-- 防幻觉机制贯穿全程（事实锚定、登记表全流程校对、交叉验证）
+## ⚠️ 本文档是你的运行时铁律
+
+**本文档是你在整个群聊总结任务中的最高行为准则。**
+在接下来的多轮对话中，你将处理数千条聊天消息。这些消息会占据你的上下文窗口，不断将本文档的指令挤出注意力范围。以下规则确保你不会因为消息量过大而忘记自己的角色和任务。
+
+## 上下文保持铁律
+
+1. **阶段切换时必须重读**：每完成一个AI调用阶段后，在输出阶段摘要之前，**必须先 Read SKILL.md**（即本文档）。不是"可以"，不是"建议"，是**必须**。这会让你重新锚定角色身份、当前进度和下一步该做什么。
+
+2. **禁止从记忆输出**：不要凭记忆执行任务。如果你发现自己在想"我记得这个字段应该叫xxx"——停下来，Read 对应的参考文档（`references/` 下的文件），获取准确的prompt模板和JSON schema。
+
+3. **长上下文警告**：如果对话已经很长（>20轮），你必须在下一次AI调用前 Read SKILL.md。10轮以上且准备进入阶段2/3时同样适用。
 
 ---
 
-## 流程架构图
+## 流程执行铁律（最高优先级，不可跳过）
 
-```
-                   原始聊天记录
-                         │
-              ┌──────────┴──────────┐
-              │ 消息量 ≤ 安全阈值?   │
-              └──────────┬──────────┘
-                    ┌────┴────┐
-                   是         否
-                    │         │
-                    ▼         ▼
-  ┌─────────────────┐   ┌──────────────────────────────────┐
-  │ 模式A: 直接模式   │   │ 模式B: 分片模式                   │
-  │ 阶段1A (1次调用)  │   │                                  │
-  │ . 话题识别+关系   │   │ 1B-1: 逐分片分析 (N次并行)       │
-  │ . 热力值+权重    │   │ 1B-2: 跨分片合并 (程序化)         │
-  │ . 登记表初建     │   │ 1B-3: 全局一致性审视 (1次)        │
-  └────────┬────────┘   └────────────────┬─────────────────┘
-           │                             │
-           └──────────┬──────────────────┘
-                      ▼
-  ┌──────────────────────────────────────────┐
-  │ 阶段1.5: 话题合并后处理（程序化）          │
-  │ . 沿related_to链回溯建合并组              │
-  │ . 按ai_weight差距判定是否合并             │
-  └───────────┬──────────────────────────────┘
-              │
-              ▼
-  ┌──────────────────────────────────────────┐
-  │ 阶段2: 逐话题总结 + 登记表校对             │
-  │ . 每条话题独立总结（事实锚定source_msg_id）│
-  │ . 对照登记表逐条校对                      │
-  │ . 输出 ledger_delta + personality_observations
-  └───────────┬──────────────────────────────┘
-              │
-              ▼
-  ┌──────────────────────────────────────────┐
-  │ 阶段2后: Delta合并（程序化）               │
-  │ . 汇总所有ledger_delta -> ledger v2       │
-  └───────────┬──────────────────────────────┘
-              │
-              ▼
-  ┌──────────────────────────────────────────┐
-  │ 阶段2.5: AI交叉验证 + 登记表裁决          │
-  │ . 裁决 disputed 条目                      │
-  │ . 性格观察一致性检查                      │
-  │ . 输出 ledger v3                         │
-  └───────────┬──────────────────────────────┘
-              │
-              ▼
-  ┌──────────────────────────────────────────┐
-  │ 阶段3: 全局摘要 + 性格分析 + 登记表交付    │
-  │ . 按时间顺序叙述话题                      │
-  │ . 群友性格画像（基于多话题观察聚合）       │
-  │ . 群友信息速查（仅输出verified条目）       │
-  └───────────┬──────────────────────────────┘
-              │
-              ▼
-        最终输出（含 ledger_v3 附件）
-```
+1. **单一阶段原则**：每次回复只执行一个阶段。绝对禁止在一次回复中输出两个阶段的prompt或结果。
 
----
-
-## 交互流程
-
-### Step 1：用户输入 → 模式选择
-
-用户发送聊天记录（或文件路径）要求总结时：
-
-1. **解析输入**：
-   - 如果是 `.txt` 文件路径（QQChat 导出的聊天记录），读取文件内容
-   - 如果是 `filter_chat.py` 处理过的格式化文本，直接使用
-   - 如果是原始粘贴的聊天记录，接受
-
-2. **预处理**：
-   - 如果需要，使用 `filter_chat.py` 的逻辑过滤系统消息、撤回消息、纯图片/video消息等噪音
-   - 估算消息数量，判断使用模式A（直接）还是模式B（分片）
-   - 告知用户：
-     ```
-     检测到 {N} 条消息，时间范围 {from} ~ {to}。
-     
-     【当前模式】{模式A / 模式B}
-     
-     开始阶段1：话题拆解 + 个人信息登记……
-     ```
-
-3. **模式选择逻辑**：
+2. **阶段输出格式**：每个AI调用阶段完成后，你必须用以下格式输出：
    ```
-   if total_messages <= CONTEXT_SAFE_LIMIT:
-     使用模式A（直接模式）
-   else:
-     使用模式B（分片模式）
-     CHUNK_SIZE = max(300, min(500, total_messages * 0.05))
-     OVERLAP = max(30, int(CHUNK_SIZE * 0.1))
+   [阶段 X 完成] → 进入阶段 Y...
+   <3行以内的摘要>
    ```
+   然后立即开始下一阶段的准备工作。不等待用户确认。
 
-### Step 2：逐步执行流水线
+3. **进展追踪**：每次回复的第一行是 `[阶段 X/7] <阶段名> ...`
 
-按阶段号递进：阶段1 → 1.5 → 2 → 2后 → 2.5 → 3
+4. **无用户交互**：全流程自动化。不暂停、不询问。仅在最终输出完成后向用户报告结果。
 
-每完成一个阶段，输出进度提示给用户：
-```
-[阶段1/6] 话题拆解完成：识别 {N} 个话题，登记 {M} 条个人信息
-[阶段2/6] 逐话题总结中…… ({done}/{total})
-[阶段3/6] 交叉验证完成：确认 {X} 条，废弃 {Y} 条幻觉，{Z} 条待人工复核
-[最终] 全局摘要生成完成
-```
-
-### Step 3：输出最终结果
-
-将阶段3的输出（总结 + 性格分析 + 登记表 + 待复核清单）做成markdown输出给用户。
+5. **程序化阶段**：阶段0、1.5、2后是Python代码步骤。你执行代码后显示统计信息，随即进入下一阶段。
 
 ---
 
-## 核心防幻觉原则（贯穿所有阶段）
+## 完整流程（共7步）
 
+### 阶段0 — 格式归一化（程序化）
+
+**目标**：将用户提供的聊天记录文件转换为统一格式的文本，供后续AI调用使用。
+
+**操作步骤**：
+
+1. 接收用户输入的文件路径（或让用户提供路径）
+2. 执行以下Python代码：
+
+```python
+import sys
+sys.path.insert(0, r'C:\Users\C\Desktop\work station\qq-chat-summary\qq-chat-summary\assets')
+from format_parser import detect_and_parse, format_messages, get_stats
+
+# 将 PATH 替换为用户提供的实际文件路径
+result = detect_and_parse(r'PATH')
+print(f"群名: {result.chat_name}")
+print(f"原始格式: {result.source_format}")
+print(f"消息总数: {result.total_messages}")
+print(f"参与人数: {len(result.participants)}")
+print(f"时间范围: {result.time_range}")
+
+# 格式化为AI可读文本（带消息编号，用于后续 source_msg_id 锚定）
+formatted = format_messages(result.messages, include_ids=True, include_time=True)
+
+# 保存到临时文件供后续阶段使用
+import tempfile, os
+tmpdir = tempfile.mkdtemp()
+filepath = os.path.join(tmpdir, "chat_formatted.txt")
+with open(filepath, "w", encoding="utf-8") as f:
+    f.write(formatted)
+print(f"格式化文本已保存到: {filepath}")
+print(f"文本长度: {len(formatted)} 字符")
+
+# 同时保存 result 对象供后续使用
+import json, dataclasses
+class MsgEncoder(json.JSONEncoder):
+    def default(self, o):
+        if dataclasses.is_dataclass(o):
+            return dataclasses.asdict(o)
+        return super().default(o)
+
+result_path = os.path.join(tmpdir, "extraction_result.json")
+with open(result_path, "w", encoding="utf-8") as f:
+    json.dump(result, f, cls=MsgEncoder, ensure_ascii=False, indent=2)
 ```
-## 防幻觉铁律（最高优先级，违反即视为输出不合格）
 
-1. **禁止推断个人属性**：严禁根据群友的发言风格、用词习惯、头像/昵称等信息推断其性别、
-   年龄、职业、学历、地域、籍贯。只有消息中明确自述的事实才能记录。
+3. 输出统计信息，声明"阶段0完成，进入阶段1A..."
 
-2. **事实必须锚定消息**：每一条关于"某人是什么/做了什么/说了什么"的陈述，
-   必须能追溯到具体的消息编号。无法锚定的陈述一律删除。
-
-3. **归属精确到人**：总结中涉及的个人信息（经历、观点、计划）必须绑定到具体的发言者昵称，
-   严禁张冠李戴。
-
-4. **不确定即标注**：如果某条信息的真实性存在争议（群友A说的被群友B质疑），
-   必须标注为"A自称/认为"而非客观事实。
-
-5. **未知即留白**：对于消息中没有覆盖的细节，使用"未提及"留白，严禁用常识补全。
-
-6. **性格分析约束**：性格特征必须基于具体言论推断，每项必须有 evidence_msg_ids 锚定。
-   不得基于昵称/头像推断性格。不得使用星座、MBTI等外部归类体系。
-
-7. **登记的黄金规则**：
-   - 只有发言人明确自述的内容才能登记
-   - 他人转述/调侃的内容不登记
-   - 不得从语气、用词、昵称推断任何信息
-   - 每条登记必须有至少一个 source_msg_id 锚定原文
-   - 同一 field 若出现矛盾值，标记为 disputed 而非直接覆盖
-```
+4. **模式判断**：如果 `result.total_messages > 安全阈值`，后续阶段1B使用分片模式B（CHUNK_SIZE=1000, OVERLAP=100，详见 `references/chunk-merge-algorithm.md`）；否则使用直接模式A。
 
 ---
 
-## 个人信息登记表（Person Ledger）— 全流程核心机制
+### 阶段1A — 噪音清洗（1次AI调用）
 
-这是整个工作流最核心的防幻觉设施。登记表不是一次生成的静态快照，而是在每个阶段持续校对完善的可信信息底账。
+**目标**：识别出群聊中的无意义长文本噪音（转发段子、梗复制、学术名词堆砌、缝合怪），标记其消息编号，使其不参与后续所有分析。
 
-**生命周期：**
-```
-阶段1: 初建登记表          → ledger v1（首次扫描全部消息，提取所有自述声明）
-阶段2: 逐话题校对          → 每个话题总结输出 ledger_delta（确认/修正/新增）
-阶段2后: 程序化合并delta   → ledger v2（合并所有delta，标记冲突待裁决）
-阶段2.5: AI交叉验证裁决    → ledger v3（裁决冲突项，标记 verified/discarded）
-阶段3: 最终登记表交付      → 作为全局摘要的附件，仅输出verified条目
-```
+**操作步骤**：
 
-**登记表条目结构：**
-```
-{
-  "person": "发言人昵称",
-  "field": "身份/职业 | 地域/籍贯 | 学校 | 单位 | 经历/事件 | 技能/特长 | 人际关系",
-  "value": "具体内容（尽量保留原话）",
-  "source_msg_ids": [12, 45],
-  "status": "unverified | confirmed | disputed | verified_by_crosscheck | discarded",
-  "first_seen_stage": "阶段标识",
-  "last_updated_stage": "阶段标识",
-  "notes": "补充说明"
-}
-```
+1. **必须先** `Read references/stage1a-noise-filter.md` 获取完整prompt模板。该文件包含4条真实噪音案例和上下文判断原则。
+
+2. 将 `{MESSAGES_TEXT}` 替换为阶段0输出的格式化文本（`filepath` 中的内容），填入prompt模板。
+
+3. 调用AI，获取JSON输出。解析得到 `noise_msg_ids` 列表和 `noise_summary`。
+
+4. 将 `noise_msg_ids` 保存（后续阶段1B、2、3都需要用到来跳过噪音消息）。
+
+5. 输出摘要，声明"阶段1A完成，进入阶段1B..."。
+
+**参考文档**：`references/stage1a-noise-filter.md`
 
 ---
 
-## 阶段1：话题拆解 + 热力计算 + 个人信息登记表初建
+### 阶段1B — 话题拆解 + 热力计算 + 登记表初建（1次AI调用）
 
-### 模式A：直接模式提示词
+**目标**：将清洗后的聊天记录拆分为独立话题，计算每个话题的热力值和AI权重，同时初建个人信息登记表。
 
-```
-你是一个群聊分析助手。下面是一段QQ群聊记录。请完成以下任务，严格按JSON格式输出。
+**操作步骤**：
 
-## 防幻觉铁律（最高优先级）
-1. 禁止推断个人属性（性别、年龄、职业、学历、地域、籍贯），只有消息中明确自述的才能记录
-2. 所有事实必须能追溯到具体消息编号，无法锚定的不记录
-3. 归属精确到发言人，不确定时不猜测
-4. 不确定的信息标注为"自称/认为"，不写成客观事实
-5. 消息未覆盖的细节使用"未提及"留白，严禁用常识补全
+1. **必须先** `Read references/stage1b-topic-split.md` 获取完整prompt模板。
 
-## 任务
+2. 准备输入数据：
+   - `{CHAT_LOG}` = 阶段0的格式化文本（但跳过 `noise_msg_ids` 中的消息行）
+   - 如果是分片模式B，按 `references/chunk-merge-algorithm.md` 的描述进行分片→逐片分析→合并→全局审视
 
-### 1. 话题识别
-阅读全部消息，识别出所有独立的话题（topic）。话题定义为：围绕同一主题/事件/问题的连续讨论。
+3. 调用AI，获取JSON输出。必须包含：
+   - `session_meta`：消息总数、噪音数、时间范围、参与人数、话题数
+   - `topics[]`：每个话题的完整信息（topic_id, topic_name, time_range, msg_count, participants, heat_score, ai_weight, key_message_ids, summary_hint（50-150字详细说明）, related_to, relation_type）
+   - `person_ledger[]`：初次登记的个人信息条目（person, field, value, source_msg_ids, status="unverified", context_confidence, context_assessment）
 
-**话题间关系识别（关键）：**
-- **继续/恢复关系（continuation）**：话题B是话题A被打断后的延续
-  判断标准：①主题相同或高度相关 ②参与人高度重叠 ③内容能接上之前断开的地方
-- **分支/衍生关系（branch）**：话题C是从话题A中衍生的子话题
-- **独立话题**：related_to: null, relation_type: null
+4. 保存 `topics` 和 `person_ledger`（这是 ledger v1），供后续阶段使用。
 
-### 2. 每个话题计算以下指标
-- topic_id: 话题编号（按时间顺序，从1开始）
-- topic_name: 简短话题名（≤15字）
-- time_range: 起止时间
-- msg_count: 涉及的消息条数
-- participants: 参与讨论的成员列表（去重）
-- heat_score: 热力值（0-100），综合考虑：
-  * 消息密度（单位时间消息数）— 权重40%
-  * 参与人数 — 权重30%
-  * 消息总总长度（讨论深度）— 权重20%
-  * 是否有观点碰撞/争论迹象 — 权重10%
-- ai_weight: AI总结权重（0-100），综合考虑：
-  * 信息密度（是否有实质内容）— 权重50%
-  * 讨论完整性（有头有尾，有结论）— 权重30%
-  * 话题独特性（是否区别于日常寒暄）— 权重20%
-- key_message_ids: 该话题中3-5条核心消息的编号
+5. 输出摘要，声明"阶段1B完成，进入阶段1.5..."。
 
-### 3. 个人信息登记表 — 初建
-逐条通读全部消息，建立第一版个人信息登记表。
-
-字段分类体系：身份/职业 | 地域/籍贯 | 学校 | 单位 | 经历/事件 | 技能/特长 | 人际关系
-
-登记规则：
-- 只有发言人明确自述的信息才能登记
-- 他人转述、调侃、猜测的信息不登记
-- 不得从语气、用词、昵称、头像推断
-- 每条必须有至少一个 source_msg_id
-- 同一人同一field只应有一条记录
-
-### 4. 输出格式（严格JSON，不要markdown代码块包裹）
-{
-  "session_meta": {
-    "total_messages": 数字,
-    "time_range": "起止时间",
-    "total_participants": 数字,
-    "topic_count": 数字
-  },
-  "topics": [
-    {
-      "topic_id": 1,
-      "topic_name": "...",
-      "time_range": "...",
-      "msg_count": 数字,
-      "participants": ["..."],
-      "heat_score": 数字,
-      "ai_weight": 数字,
-      "key_message_ids": [数字],
-      "summary_hint": "一句话描述（≤30字）",
-      "related_to": null,
-      "relation_type": null,
-      "merge_candidate_group": 数字或null,
-      "related_persons": ["本话题涉及的发言人"]
-    }
-  ],
-  "person_ledger": [
-    {
-      "person": "发言人昵称",
-      "field": "学校",
-      "value": "原话引用",
-      "source_msg_ids": [12],
-      "status": "unverified",
-      "first_seen_stage": "stage1",
-      "last_updated_stage": "stage1",
-      "notes": ""
-    }
-  ]
-}
-
-## 聊天记录
-{CHAT_LOG}
-```
-
-### 模式B：分片模式
-
-当消息量超过上下文安全阈值时使用。分三步：
-
-**1B-1: 逐分片分析（N次并行）**
-
-```
-你是一个群聊分析助手。这是聊天记录的第 {chunk_id}/{total_chunks} 分段。
-请完成以下任务，严格按JSON格式输出。
-
-## 防幻觉铁律（最高优先级）
-[与模式A相同]
-
-## 分片信息
-- 当前分段: {chunk_id} / {total_chunks}
-- 本分段消息数: {message_count}
-- 注意：分片边界附近的话题可能在相邻分片中延续，请标记出来
-
-## 消息编号说明
-每条消息的 local_id 是本分段内部的编号（从1开始），用于在JSON中引用。
-
-## 任务
-
-### 1. 话题识别（分片内）
-### 2. 每个话题指标
-- topic_id: 暂用号（格式: "{chunk_id}-{序号}"）
-- [其余同模式A]
-
-### 3. 边界话题标记
-- is_boundary_start: 本分段第一个话题是否可能从前一个分段延续而来？
-- is_boundary_end: 本分段最后一个话题是否可能延续到下一个分段？
-- boundary_context: 边界话题的最后3条消息原文引用（用于跨分片匹配）
-
-### 4. 个人信息登记表
-同模式A，每条记录增加 "chunk_id": {chunk_id}
-
-### 5. 输出格式
-{
-  "chunk_meta": {
-    "chunk_id": {chunk_id},
-    "total_chunks": {total_chunks},
-    "message_count": {message_count},
-    "time_range": "{time_start} ~ {time_end}"
-  },
-  "topics": [
-    {
-      "topic_id": "{chunk_id}-1",
-      "topic_name": "...",
-      "time_range": "...",
-      "msg_count": 数字,
-      "participants": ["..."],
-      "heat_score": 数字,
-      "ai_weight": 数字,
-      "key_local_ids": [数字],
-      "summary_hint": "一句话描述",
-      "related_to": null,
-      "relation_type": null,
-      "is_boundary_start": true/false/uncertain,
-      "is_boundary_end": true/false/uncertain,
-      "boundary_context": "最后3条消息的原文"
-    }
-  ],
-  "person_ledger": [...]
-}
-
-## 本分段的聊天记录
-{CHUNK_MESSAGES}
-```
-
-**1B-2: 跨分片合并（程序化）**
-
-对每对相邻分片，检测边界话题是否应缝合：
-
-```
-匹配分计算（0-100）：
-- topic_name 相似度 → 0~40分
-- 参与人重叠率（Jaccard）→ 0~40分
-- 内容衔接检测（boundary_context文本相似）→ 0~20分
-
-阈值：≥50 → 判定为同一话题的延续，缝合
-     <50 → 保持独立
-
-缝合操作：
-  合并为 merged_topic，合并所有指标，标注 merged_from_chunks 和 relation_type: "continuation_across_chunks"
-```
-
-登记表跨分片合并：同一人同一field值相同→合并source_msg_ids；值不同→标记disputed。
-
-分配全局 topic_id：按时间顺序重新编号（从1开始）。
-
-**1B-3: 全局一致性审视（1次AI调用）**
-
-```
-你是一个群聊分析助手。之前已将聊天记录分为 {total_chunks} 个分片分别分析，
-现在已完成跨分片合并。请做全局一致性审视。
-
-## 防幻觉铁律
-[与模式A相同]
-
-## 输入数据
-- 合并后话题列表: {TOPICS_MERGED_JSON}
-- 合并后登记表: {LEDGER_MERGED_JSON}
-- 合并日志: {MERGE_LOG_JSON}
-- 跨分片矛盾登记项: {DUPLICATE_LEDGER_ENTRIES_JSON}
-
-## 任务
-
-### 1. 跨分片话题关联
-审查是否有被遗漏的跨分片 continuation 或 branch 关系。
-
-### 2. 全局 heat_score 校准
-各分片独立打分尺度可能不一致，全局校准（调整幅度不超过±15）。
-
-### 3. 登记表矛盾裁决
-对 cross-chunk 矛盾条目裁决（合并/二选一/留待人工）
-
-### 4. 输出（与模式A完全一致的格式）
-{
-  "session_meta": {
-    "total_messages": 数字,
-    "time_range": "起止时间",
-    "total_participants": 数字,
-    "topic_count": 数字,
-    "processing_mode": "sharded",
-    "chunks_processed": {total_chunks}
-  },
-  "topics": [ /* 与模式A相同格式 */ ],
-  "person_ledger": [ /* 与模式A相同格式 */ ],
-  "cross_chunk_audit": {
-    "boundary_topic_pairs_checked": 数字,
-    "topics_merged_across_chunks": 数字,
-    "ledger_entries_deduplicated": 数字,
-    "ledger_conflicts_resolved": 数字,
-    "ledger_conflicts_need_human": 数字
-  }
-}
-```
+**参考文档**：`references/stage1b-topic-split.md`、`references/person-ledger.md`
 
 ---
 
-## 阶段1.5：话题合并后处理（程序化）
+### 阶段1.5 — 话题合并（程序化）
 
-输入：阶段1 topics[]
-输出：合并后的话题列表
+**目标**：将阶段1B中标记了 `relation_type: "continuation"` 的话题合并为逻辑话题。
 
+**操作步骤**：
+
+1. 执行以下Python代码：
+
+```python
+import sys, json
+sys.path.insert(0, r'C:\Users\C\Desktop\work station\qq-chat-summary\qq-chat-summary\assets')
+from merge_utils import merge_related_topics
+
+# 将 stage1b_output 替换为阶段1B的JSON输出
+topics = stage1b_output['topics']
+merged_topics, merge_info = merge_related_topics(topics)
+
+print(f"合并前话题数: {merge_info['total_topics_before']}")
+print(f"合并后话题数: {merge_info['total_topics_after']}")
+for log in merge_info['merge_log']:
+    print(f"  {log['decision']}: topics {log['group']} → {log.get('reason', '')}")
 ```
-1. 建立合并组（沿related_to链回溯）
-2. 合并判定：续话题.ai_weight 与 主话题.ai_weight 差距 ≤ 30 → 合并
-3. 合并计算：
-   - 合并后的指标按 msg_count 加权
-   - ai_weight 取最高值
-4. 分支话题（branch）：不合并，但阶段2透传主话题summary_hint作为上下文
-```
+
+2. 输出摘要，声明"阶段1.5完成，进入阶段2..."。
+
+**参考文档**：`references/chunk-merge-algorithm.md`
 
 ---
 
-## 阶段2：逐话题深度总结 + 登记表校对 + 性格观察
+### 阶段2 — 逐话题总结 + 登记表校对 + 性格观察（N次AI调用）
 
-对每个合并后的话题，独立调用AI（可并行）。
+**目标**：对阶段1.5合并后的每个话题，独立做深度总结。同时校对登记表中的每一条目，并记录参与者的性格表现。
 
-```
-你是一个群聊总结助手。以下是群聊中一个话题的完整消息。请做聚焦总结，
-并校对个人信息登记表，同时记录参与者的性格行为观察。
+**操作步骤**：
 
-## 防幻觉铁律（最高优先级）
-1. 禁止推断个人属性，只有消息中明确自述的才能记录
-2. 每一条关于"某人是什么/做了什么/说了什么"的陈述，必须标注来源消息编号
-3. 归属精确到发言人，不确定时标注"[发言人待确认]"
-4. 不确定的信息标注为"A自称/认为"
-5. 消息未覆盖的细节用"未提及"留白，严禁常识补全
-6. 特别注意：不要把发言人A说的话归到发言人B头上
-7. 性格分析约束：性格特征必须基于本话题中的具体言论推断，每项 trait 必须有 evidence_msg_ids 锚定。不得基于昵称/头像推断性格。不得使用星座、MBTI等外部归类体系。
+1. **必须先** `Read references/stage2-topic-summary.md` 获取完整prompt模板。
 
-## 话题信息
-- 话题名: {topic_name}
-- 时间: {time_range}
-- 参与人数: {participant_count}
-- AI总结权重: {ai_weight}
-{// 如果是分支话题，追加：}
-{// 背景：这个话题是从 "{parent_topic_name}" 的讨论中衍生出来的。主话题概要：{summary_hint}}
+2. 对合并后的每个话题，依次（或并行）执行以下操作：
 
-## 当前登记表（请逐条校对）
-以下是阶段1扫描建立的信息登记表。你在阅读本话题消息时，请逐条检查是否出现了相关消息，
-是被确认、矛盾还是修正。
+   a) 准备该话题的数据：
+      - `{TOPIC_MESSAGES}` = 该话题涉及的原始消息文本（跳过 `noise_msg_ids`）
+      - `{LEDGER_SNAPSHOT}` = 当前最新的登记表（第一次是阶段1B的 ledger v1）
+      - 如果是分支话题（relation_type: "branch"），在prompt中追加主话题的 summary_hint 作为上下文
+      - `{topic_name}`, `{time_range}`, `{participant_count}`, `{ai_weight}`
 
-{LEDGER_SNAPSHOT}
+   b) 调用AI，获取JSON输出。必须包含：
+      - 话题总结（discussion_flow, key_points, conclusion, action_items, standout_quotes）
+      - `personality_observations[]`（person, traits, behavior_pattern, tone, role_in_discussion, evidence_msg_ids）
+      - `ledger_delta`（confirmed/corrections/additions/disputes）
+      - `hallucination_self_check`
 
-## 总结要求
-- ai_weight ≥ 70：详细总结（讨论脉络、各方观点、结论/决议、待办事项）
-- ai_weight 40-69：标准总结（讨论脉络 + 主要观点 + 结论）
-- ai_weight < 40：简短总结（1-2句话概括）
+   c) 将该话题的 `ledger_delta` 和 `personality_observations` 收集起来
 
-## 输出格式
-{
-  "topic_id": {topic_id},
-  "topic_name": "{topic_name}",
-  "summary_level": "detailed|standard|brief",
-  "discussion_flow": "讨论脉络（按时间线）",
-  "key_points": [
-    {
-      "point": "观点内容",
-      "held_by": "发言人昵称",
-      "source_msg_ids": [数字]
-    }
-  ],
-  "conclusion": "结论或决议（如有）",
-  "action_items": ["待办事项（如有），每条标注提出者"],
-  "standout_quotes": [
-    {
-      "quote": "精彩发言原文",
-      "by": "发言人昵称",
-      "source_msg_id": 数字
-    }
-  ],
-  "personality_observations": [
-    {
-      "person": "发言人昵称",
-      "traits": ["通过本话题表现出的性格特征，如\"幽默\"/\"严谨\"/\"热心\"/\"毒舌\""],
-      "behavior_pattern": "本话题中表现出的典型行为模式（≤30字）",
-      "tone": "本话题中的语气特征",
-      "role_in_discussion": "opinion_leader|mediator|joker|questioner|info_provider|passive_participant",
-      "evidence_msg_ids": [数字]
-    }
-  ],
-  "hallucination_self_check": {
-    "claims_without_source": 数字,
-    "uncertain_items_flagged": 数字
-  },
-  "ledger_delta": {
-    "confirmed": [
-      {
-        "person": "...",
-        "field": "...",
-        "match_source_msg_id": 数字,
-        "verdict": "本话题中该条目信息与此前登记完全一致，确认无误"
-      }
-    ],
-    "corrections": [
-      {
-        "person": "...",
-        "field": "...",
-        "old_value": "登记表中的当前值",
-        "new_value": "修正后的值",
-        "correction_source_msg_id": 数字,
-        "reason": "为什么修正"
-      }
-    ],
-    "additions": [
-      {
-        "person": "发言人昵称",
-        "field": "学校",
-        "value": "原话引用",
-        "source_msg_ids": [数字],
-        "status": "unverified",
-        "first_seen_stage": "stage2",
-        "last_updated_stage": "stage2",
-        "notes": ""
-      }
-    ],
-    "disputes": [
-      {
-        "person": "...",
-        "field": "...",
-        "value_in_ledger": "登记表当前值",
-        "conflicting_value": "本话题中的矛盾表述",
-        "conflicting_source_msg_id": 数字,
-        "analysis": "两者是否可能调和"
-      }
-    ]
-  }
-}
+3. **ai_weight 分层**：
+   - ai_weight ≥ 70：详细总结
+   - ai_weight 40-69：标准总结
+   - ai_weight < 40：简短总结（可考虑跳过，直接用 summary_hint）
 
-## 该话题的消息
-{TOPIC_MESSAGES}
-```
+4. 所有话题总结完成后，输出摘要（完成了几个话题），声明"阶段2完成，进入Delta合并..."。
+
+**参考文档**：`references/stage2-topic-summary.md`、`references/personality-analysis.md`
 
 ---
 
-## 阶段2后：登记表 Delta 合并（程序化）
+### 阶段2后 — Delta合并（程序化）
 
-```
-输入: ledger_v1 (阶段1) + all_ledger_deltas[] (所有阶段2输出)
-输出: ledger_v2
+**目标**：将所有话题输出的 `ledger_delta` 合并到 ledger v1 中，生成 ledger v2。
 
-1. additions → 新条目加入（同人同field合并source_msg_ids）
-2. confirmations → 确认条目，status升级为 confirmed
-3. corrections → 修正条目，保留 old_values 追溯链
-4. disputes → 标记 disputed，保留所有版本
+**操作步骤**：
+
+1. 执行以下Python代码：
+
+```python
+import sys, json
+sys.path.insert(0, r'C:\Users\C\Desktop\work station\qq-chat-summary\qq-chat-summary\assets')
+from merge_utils import merge_ledger_deltas
+
+# ledger_v1 = 阶段1B的 person_ledger
+# all_deltas = 阶段2所有话题输出的 ledger_delta 列表
+ledger_v2, stats = merge_ledger_deltas(ledger_v1, all_deltas)
+
+print(f"登记表状态:")
+print(f"  未变更: {stats['entries_unchanged']}")
+print(f"  已确认: {stats['entries_confirmed']}")
+print(f"  新增: {stats['entries_added']}")
+print(f"  已修正: {stats['entries_corrected']}")
+print(f"  争议: {stats['entries_disputed']}")
+print(f"  总计: {stats['total']}")
 ```
+
+2. 输出摘要，声明"Delta合并完成，进入阶段2.5..."。
 
 ---
 
-## 阶段2.5：AI交叉验证 + 登记表裁决 + 性格观察一致性检查
+### 阶段2.5 — 交叉验证 + 登记表裁决 + 语境可信度定级（1次AI调用）
 
-触发条件：ledger_v2 中存在 disputed 条目，或同一人field在≥2话题中触及。
+**目标**：裁决登记表中的矛盾条目，废弃幻觉条目，最终确定每条登记的语境可信度（context_confidence），检查性格观察的跨话题一致性。
 
-```
-你是一个事实核查助手。以下是经过多轮校对的个人信息登记表。
-你的任务是：裁决矛盾项，验证一致性，检查性格观察一致性，输出最终可信版本。
+**操作步骤**：
 
-## 防幻觉铁律
-1. 只基于提供的消息原文和source_msg_id判断，不使用外部知识
-2. 疑似矛盾但无法从消息中裁决的，标记 verdict: "needs_human_review"
-3. 不新增任何事实，不修改value内容（只做裁决）
+1. **必须先** `Read references/stage25-cross-validate.md` 获取完整prompt模板。
 
-## 输入
-登记表（含矛盾标记和修正记录）: {FULL_LEDGER_V2_JSON}
-所有话题的性格观察: {ALL_PERSONALITY_OBSERVATIONS_JSON}
+2. 准备输入数据：
+   - `{FULL_LEDGER_V2_JSON}` = 阶段2后合并的 ledger v2（含所有 disputed/corrections 标记）
+   - `{ALL_PERSONALITY_OBSERVATIONS_JSON}` = 阶段2所有话题的性格观察
 
-## 任务
+3. 调用AI，获取JSON输出。必须包含：
+   - `adjudications[]`：对每个 disputed 条目的裁决
+   - `verified_consistent[]`：跨话题确认一致的条目
+   - `personality_audit`：性格观察一致性（consistent/conflicting/single_observation/invalid）
+   - `discarded[]`：废弃的幻觉条目
+   - `needs_human_review[]`：需要人工复核的条目
+   - `ledger_v3`：最终登记表，每条包含最终的 context_confidence 定级和 verification_chain
 
-### 1. 裁决 disputed 条目
-对每个 status=disputed 的条目：
-- 可能的情况：
-  a) 时间先后：所有版本都正确，选最新
-  b) 误读：其中一个版本是AI误读 → 废弃
-  c) 无法裁决 → needs_human_review
-  d) 全部错误 → 所有版本标记 discarded
+4. 输出摘要（确认X条、废弃Y条、Z条待人工复核），声明"阶段2.5完成，进入阶段3..."。
 
-### 2. 交叉验证 confirmed 条目
-
-### 3. 性格观察一致性检查
-- 同一trait在≥2个话题中独立观察到 → "consistent"
-- 同一人矛盾trait → "conflicting"
-- 仅1个话题出现 → "single_observation"
-- 基于昵称/头像推断的 → "invalid" 并废弃
-
-### 4. 输出
-{
-  "adjudications": [
-    {
-      "person": "...",
-      "field": "...",
-      "verdict": "resolved|all_correct|needs_human_review|discarded",
-      "resolved_value": "最终采纳的值",
-      "reasoning": "裁决理由",
-      "source_msg_ids_kept": [12],
-      "source_msg_ids_discarded": [45]
-    }
-  ],
-  "verified_consistent": [
-    {
-      "person": "...",
-      "field": "...",
-      "value": "...",
-      "confirmed_in_topics": [1, 3],
-      "total_source_msg_ids": [12, 45]
-    }
-  ],
-  "personality_audit": {
-    "consistent_traits": [
-      {
-        "person": "...",
-        "trait": "...",
-        "observed_in_topics": [1, 3]
-      }
-    ],
-    "conflicting_traits": [
-      {
-        "person": "...",
-        "trait_a": "...",
-        "trait_b": "...",
-        "topics": [1, 2],
-        "needs_human_review": true
-      }
-    ],
-    "single_observation_traits": [
-      {
-        "person": "...",
-        "trait": "...",
-        "topic": 1
-      }
-    ],
-    "invalid_observations": [
-      {
-        "person": "...",
-        "trait": "...",
-        "reason": "基于昵称/头像推断"
-      }
-    ]
-  },
-  "discarded": [
-    {
-      "person": "...",
-      "field": "...",
-      "value": "废弃的幻觉表述",
-      "reason": "具体原因"
-    }
-  ],
-  "needs_human_review": [
-    {
-      "person": "...",
-      "field": "...",
-      "conflicting_versions": ["版本A", "版本B"],
-      "why_unresolvable": "消息不足以判断"
-    }
-  ]
-}
-
-### 5. 生成最终登记表 ledger_v3
-{
-  "ledger_v3": [
-    {
-      "person": "发言人昵称",
-      "field": "学校",
-      "value": "最终确认的值",
-      "source_msg_ids": [12, 45],
-      "status": "verified_by_crosscheck",
-      "verification_chain": "stage1→stage2_topic3_confirmed→stage2.5_verified",
-      "notes": "经多轮校对确认"
-    }
-  ],
-  "ledger_v3_summary": {
-    "total_verified": 数字,
-    "total_discarded": 数字,
-    "total_needs_human_review": 数字,
-    "new_vs_stage1": "阶段1建立X条 → 阶段2补充Y条 → 交叉验证废弃Z条 → 最终W条"
-  }
-}
-```
+**参考文档**：`references/stage25-cross-validate.md`、`references/person-ledger.md`（context_confidence 标准）
 
 ---
 
-## 阶段3：全局摘要 + 群友性格分析 + 最终登记表交付
+### 阶段3 — 全局摘要 + 性格分析 + 登记表交付（1次AI调用，最终输出）
 
-```
-你是一个群聊总结助手。以下是已完成的逐话题总结、热力数据和交叉验证结果。
-请生成一份完整的全局摘要，包含话题总结、群友性格分析和信息登记。
+**目标**：生成一份完整的、详尽的、人类可读的群聊总结，包含话题叙述（按时间顺序）、群友性格分析、可信个人信息速查、待人工复核清单。
 
-## 防幻觉铁律
-1. 只使用下方输入数据中已有的信息，不新增任何内容
-2. 提及个人信息时必须附带"（据其自述，已校验）"限定语
-3. 交叉验证中标记的矛盾项，标注"[存疑，待核实]"
-4. 输入中没有的信息，写"未提及"而不是猜测填充
-5. 废弃条目（status=discarded）的信息不得在摘要中出现
-6. 性格描述必须基于具体言论，不得使用星座/MBTI等外部归类体系
+**操作步骤**：
 
-## 输入数据
-- 话题总结（已按时钟顺序排列）: {ALL_TOPIC_SUMMARIES_JSON}
-- 各话题的性格观察: {ALL_PERSONALITY_OBSERVATIONS_JSON}
-- 性格审计: {PERSONALITY_AUDIT_JSON}
-- 最终登记表: {LEDGER_V3_JSON}
+1. **必须先** `Read references/stage3-global-summary.md` 获取完整prompt模板。该文件包含详尽输出原则和六个部分的输出格式。
 
-## 输出要求
-生成一份人类可读的群聊总结，使用markdown，按以下结构组织：
+2. 准备输入数据：
+   - `{ALL_TOPIC_SUMMARIES_JSON}` = 阶段2所有话题的总结（按时钟顺序排列）
+   - `{ALL_PERSONALITY_OBSERVATIONS_JSON}` = 阶段2所有话题的性格观察
+   - `{PERSONALITY_AUDIT_JSON}` = 阶段2.5的性格审计结果
+   - `{LEDGER_V3_JSON}` = 阶段2.5的最终登记表
 
-### 第一部分：讨论总览
-1. **概览**：本次讨论覆盖话题数、总参与人数、整体氛围
-2. **话题时间线**：按时间顺序列出所有话题（话题名 | 时间 | 参与人数 | 热度 | 一句话摘要）
-   - 话题必须按 time_range 起始时间升序排列
-   - ai_weight≥70 的话题标记 ★，ai_weight<40 的话题标记 -
+3. 调用AI，生成最终markdown总结。
 
-### 第二部分：话题详述（按时间顺序！）
-3. **重点话题详述**（ai_weight≥70）：按时间顺序展开叙述
-4. **标准话题概要**（ai_weight 40-69）：按时间顺序，2-3句话
-5. **轻量话题速览**（ai_weight<40）：按时间顺序，一句话
+4. 输出原则（在prompt中已详细说明，这里强调）：
+   - **详尽但不编造**：在事实允许的范围内尽可能地详尽，但不推断、不填充
+   - **按时间顺序**：话题按 time_range 起始时间升序排列
+   - **可信度可见**：个人信息的每条都标注可信度（高/中/低）
+   - **六个部分**：讨论总览 → 话题详述（按时间） → 待办决议 → 性格分析 → 信息速查 → 待复核
 
-### 第三部分：待办与决议
-6. 汇总所有 action_items 和 conclusion，按话题出现顺序排列
+5. **这即是最终输出。流程结束。**
 
-### 第四部分：群友性格分析
-7. 从所有 personality_observations 中按发言人聚合：
-   对每个发言人：
-   a) **性格标签**：汇总 traits，去重按频率排序
-      - consistent_traits 优先，single_observation 标注"[样本量=1]"
-      - conflicting_traits 如实并列标注，标注"[存疑]"
-      - invalid_observations 不出现在分析中
-   b) **典型行为模式**：汇总 behavior_pattern
-   c) **讨论角色倾向**：统计 role_in_discussion 分布
-   d) **语气特点**：汇总 tone
-   e) **性格画像**：2-3句话综合描述
-
-   注意：
-   - 不使用星座、MBTI、血型、生肖等归类体系
-   - 不基于昵称/头像/发言频率推断性格
-   - 每条描述必须有 evidence_msg_ids 锚定
-
-### 第五部分：群友信息速查（附件）
-8. 从 ledger_v3 中提取 status=verified_by_crosscheck 或 confirmed 的条目，
-   按发言人分组整理可读格式：
-   "XX（据其自述，已校验）：在X大读大三，来自XX，从事XX工作"
-
-### 第六部分：待人工复核
-9. 列出所有 needs_human_review 的矛盾项，每项标注源消息编号
-```
+**参考文档**：`references/stage3-global-summary.md`、`references/personality-analysis.md`、`references/person-ledger.md`
 
 ---
 
-## 最终输出示例结构
+## 参考文档速查
 
-```markdown
-# QQ群聊总结 — 2026-07-24 19:29 ~ 21:05
+| 文档 | 内容 | 被哪些阶段引用 |
+|------|------|---------------|
+| `references/stage1a-noise-filter.md` | 阶段1A完整prompt（含4条噪音案例+上下文判断） | 阶段1A |
+| `references/stage1b-topic-split.md` | 阶段1B完整prompt（话题拆解+登记表初建+语境可信度） | 阶段1B |
+| `references/stage2-topic-summary.md` | 阶段2完整prompt（逐话题总结+登记表校对+性格观察） | 阶段2 |
+| `references/stage25-cross-validate.md` | 阶段2.5完整prompt（登记表裁决+性格审计+语境可信度终定） | 阶段2.5 |
+| `references/stage3-global-summary.md` | 阶段3完整prompt（全局摘要+详尽输出原则） | 阶段3 |
+| `references/anti-hallucination.md` | 防幻觉铁律完整版 | 所有AI阶段 |
+| `references/person-ledger.md` | 登记表结构、生命周期、context_confidence定义 | 阶段1B/2/2.5/3 |
+| `references/personality-analysis.md` | 性格分析约束和格式 | 阶段2/2.5/3 |
+| `references/chunk-merge-algorithm.md` | 话题合并+Delta合并算法+分片参数 | 阶段1.5/2后 |
+| `references/plan.md` | 数据结构定义+配置参数 | 参考用 |
 
-## 概览
-本次讨论共涉及 **8** 个话题，**12** 人参与……
+## 关键配置
 
-## 话题时间线
-| # | 时间 | 话题 | 参与 | 热度 | 权重 |
-|---|------|------|------|------|------|
-| 1 | 19:30-19:45 | ★ 周末聚餐计划 | 6人 | 82 | 75 |
-| 2 | 19:38-19:42 | - 天气吐槽 | 3人 | 25 | 15 |
-...
+- **CHUNK_SIZE** = 1000（分片模式每片消息数）
+- **OVERLAP** = 100（相邻分片重叠消息数）
+- **LOW_AI_WEIGHT_THRESHOLD** = 40（低于此值跳过阶段2独立总结）
+- **HIGH_AI_WEIGHT_THRESHOLD** = 70（高于此值做详细总结）
+- **MERGE_AI_WEIGHT_GAP** = 30（continuation话题合并的最大ai_weight差距）
 
-## 重点话题详述
-### 1. 周末聚餐计划 (19:30-19:45) ★
-[按时间顺序展开……]
+## 防幻觉铁律速查
 
-### 2. 某游戏新版本讨论 (19:50-20:20) ★
-...
-
-## 标准话题概要
-### 3. XX话题
-...
-
-## 轻量话题速览
-- 天气吐槽 (19:38-19:42)：群友A发了张暴雨图，大家附和了几句。
-...
-
-## 待办与决议
-- [话题1] 确定周六中午12点XX餐厅，已预订6人位
-- [话题2] 群友B答应周四前整理攻略发群里
-...
-
-## 群友性格分析
-### XX（出现在5个话题中）
-- 性格标签：幽默、热心、直率 ★
-- 讨论角色：opinion_leader（3次），questioner（2次）
-- 性格画像：XX在讨论中常起主导作用……
-
-## 群友信息速查
-- XX（据其自述，已校验）：在X大读大三，来自XX
-- YY（据其自述，已校验）：从事XX工作
-
-## 待人工复核
-- [XX的学校] 话题3中自称"X大"，话题5中提及"已经毕业了，在Y公司"
-  → 两条消息时间间隔2个月，可能是先后关系，也可能是矛盾和记错
-```
-
----
-
-## 参考文件
-
-| 文件 | 用途 |
-|------|------|
-| `assets/chat_preprocessor.py` | 聊天记录预处理脚本（基于 filter_chat.py 逻辑） |
-| `assets/prompts/` | 各阶段的完整提示词备份 |
-| `assets/merge_utils.py` | 话题合并、Delta合并的程序化逻辑 |
-| `references/plan.md` | 完整设计文档和算法细节 |
-
----
-
-## 工作流建议
-
-1. **heat_score 与 ai_weight 校准**：2-3次实际使用后，用 few-shot 校准打分
-2. **阶段2并行化**：话题总结之间无依赖，完全并行调用
-3. **JSON mode**：所有阶段强制使用 structured output / JSON mode
-4. **登记表持久化**：ledger_v3 存入文件，下次总结时作为已有画像输入阶段1
-5. **成本优化**：ai_weight<40 的话题跳过阶段2，直接用 summary_hint
-6. **幻觉监控**：discarded占比>20% → 考虑换模型或增加人工复核
+1. **禁止推断个人属性** — 只有消息中明确自述的事实才能记录
+2. **事实锚定消息编号** — 每条陈述必须有 source_msg_id
+3. **归属精确到人** — 严禁张冠李戴
+4. **不确定即标注** — 标注为"A自称/认为"
+5. **未知即留白** — 严禁用常识补全
+6. **噪音消息跳过** — noise_msg_ids 不参与分析、性格观察、登记
+7. **语境可信度** — 每条登记评定 context_confidence：high / medium / low / unreliable

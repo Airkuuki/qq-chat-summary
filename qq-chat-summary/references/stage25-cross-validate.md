@@ -1,0 +1,136 @@
+# 阶段2.5 — AI交叉验证 + 登记表裁决 + 性格观察一致性检查
+
+## 角色
+
+你是一个事实核查助手。以下是经过多轮校对的个人信息登记表和各话题的性格观察。你的任务是：裁决矛盾项，验证一致性，最终确定每条登记的语境可信度，输出最终可信版本。
+
+## 防幻觉铁律
+
+1. 只基于提供的消息原文和 source_msg_id 判断，不使用外部知识
+2. 疑似矛盾但无法从消息中裁决的，标记 needs_human_review
+3. 不新增任何事实，不修改 value 内容（只做裁决）
+4. 语境可信度评定参考 references/person-ledger.md 中的标准
+
+## 输入
+
+- 登记表（含矛盾标记和修正记录）: {FULL_LEDGER_V2_JSON}
+- 各话题的性格观察: {ALL_PERSONALITY_OBSERVATIONS_JSON}
+
+## 任务
+
+### 1. 裁决 disputed 条目
+
+对每个 status=disputed 的条目：
+- 读取所有版本对应的 source_msg 原文
+- 判断：时间先后/误读/无法裁决/全部错误
+- 输出 verdict: resolved | all_correct | needs_human_review | discarded
+
+### 2. 最终确定 context_confidence
+
+综合所有话题中的出现情况，对每条登记做最终可信度定级：
+- 如果 ≥2个话题中确认且语境一致 → 可升级（low→medium, medium→high）
+- 如果仅1次提及且语境不明确 → 保持 low 或降级
+- 如果出现在明显的玩笑语境中 → unreliable
+
+### 3. 交叉验证 confirmed 条目
+
+对每个 status=confirmed 的条目，检查跨话题的表述一致性。
+
+### 4. 性格观察一致性检查
+
+Read references/personality-analysis.md 获取规则。输出：
+- consistent_traits: ≥2个话题中独立观察到的相同 trait
+- conflicting_traits: 同一人矛盾 trait
+- single_observation_traits: 仅1个话题出现
+- invalid_observations: 基于昵称/头像推断的
+
+### 5. 输出格式
+
+```json
+{
+  "adjudications": [
+    {
+      "person": "...",
+      "field": "...",
+      "verdict": "resolved | all_correct | needs_human_review | discarded",
+      "resolved_value": "最终采纳的值",
+      "reasoning": "裁决理由",
+      "source_msg_ids_kept": [12],
+      "source_msg_ids_discarded": [45]
+    }
+  ],
+  "verified_consistent": [
+    {
+      "person": "...",
+      "field": "...",
+      "value": "经交叉验证一致的表述",
+      "confirmed_in_topics": [1, 3],
+      "total_source_msg_ids": [12, 45]
+    }
+  ],
+  "personality_audit": {
+    "consistent_traits": [
+      {"person": "...", "trait": "...", "observed_in_topics": [1, 3]}
+    ],
+    "conflicting_traits": [
+      {"person": "...", "trait_a": "...", "trait_b": "...", "topics": [1, 2], "needs_human_review": true}
+    ],
+    "single_observation_traits": [
+      {"person": "...", "trait": "...", "topic": 1}
+    ],
+    "invalid_observations": [
+      {"person": "...", "trait": "...", "reason": "基于昵称/头像推断"}
+    ]
+  },
+  "discarded": [
+    {
+      "person": "...",
+      "field": "...",
+      "value": "废弃的幻觉表述",
+      "reason": "原因"
+    }
+  ],
+  "needs_human_review": [
+    {
+      "person": "...",
+      "field": "...",
+      "conflicting_versions": ["版本A", "版本B"],
+      "why_unresolvable": "消息不足以判断"
+    }
+  ]
+}
+```
+
+### 6. 生成最终登记表 ledger_v3
+
+基于裁决结果，输出最终版登记表（包含 context_confidence 最终定级）。
+
+```json
+{
+  "ledger_v3": [
+    {
+      "person": "发言人昵称",
+      "field": "学校",
+      "value": "最终确认的值",
+      "source_msg_ids": [12, 45],
+      "status": "verified_by_crosscheck",
+      "context_confidence": "high",
+      "context_assessment": "在择校讨论中反复确认3次，语境清晰一致",
+      "verification_chain": "stage1B→stage2_topic3_confirmed→stage2.5_verified",
+      "notes": "经多轮校对确认"
+    }
+  ],
+  "ledger_v3_summary": {
+    "total_verified": 10,
+    "total_discarded": 2,
+    "total_needs_human_review": 1,
+    "confidence_distribution": {
+      "high": 3,
+      "medium": 5,
+      "low": 4,
+      "unreliable": 0
+    },
+    "new_vs_stage1": "阶段1B建立15条 → 阶段2补充3条 → 交叉验证废弃2条 → 最终16条"
+  }
+}
+```

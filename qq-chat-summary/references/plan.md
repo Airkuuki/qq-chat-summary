@@ -57,8 +57,8 @@
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| CHUNK_SIZE | 500 | 分片模式每片消息数 |
-| OVERLAP | 50 | 相邻分片重叠消息数 |
+| CHUNK_SIZE | 1000 | 分片模式每片消息数 |
+| OVERLAP | 100 | 相邻分片重叠消息数 |
 | OVERLAP_RATIO | 0.1 | 重叠比例（优先于OVERLAP） |
 | CONTEXT_SAFE_LIMIT | 根据模型调整 | 直接模式阈值 |
 | MERGE_AI_WEIGHT_GAP | 30 | continuation话题合并的ai_weight最大差距 |
