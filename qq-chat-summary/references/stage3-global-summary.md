@@ -35,6 +35,8 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 
 4. **不重复**：同一个事实不要在多个部分重复出现。话题详述中提过的细节，性格分析中只引述不重述。信息速查是摘要，话题详述是展开。
 
+5. **完整包含话题总结文档**：阶段2产出的各个话题的完整总结（discussion_flow, key_points, conclusion, action_items, standout_quotes）必须作为独立部分完整纳入最终输出。不应仅以摘要形式存在——原始的话题总结文档是本次分析的中间产出，也是用户可能需要复核的重要材料。
+
 ## 输出格式
 
 生成一份人类可读的群聊总结，使用markdown，按以下结构组织：
@@ -52,11 +54,21 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 4. **标准话题概要**（ai_weight 40-69）：按时间顺序，每个话题2-3句话概括
 5. **轻量话题速览**（ai_weight<40）：按时间顺序，每个话题一句话
 
-### 第三部分：待办与决议
+### 第三部分：话题总结文档完整版
+**重要**：这是阶段2产出的完整话题总结。直接使用阶段2各话题的输出，按时间顺序完整列出每个话题的：
+- discussion_flow（讨论脉络）
+- key_points（各方观点，标注谁说了什么 + 消息编号）
+- conclusion（结论或决议）
+- action_items（待办事项）
+- standout_quotes（精彩发言原文，标注发言人 + 消息编号）
+
+不做额外的概括或缩减。如果某个话题的 ai_weight < 40 且阶段2被跳过，则该话题仅列出 summary_hint。
+
+### 第四部分：待办与决议
 
 6. 汇总所有话题中的 action_items 和 conclusion，按话题出现顺序排列
 
-### 第四部分：群友性格分析
+### 第五部分：群友性格分析
 
 7. 从所有 personality_observations 中按发言人聚合（参照 references/personality-analysis.md）。
    **在不违反事实性约束的前提下，性格分析应尽可能详尽。**
@@ -78,7 +90,7 @@ Read references/anti-hallucination.md 获取完整规则。速查：
       - 如果仅1个话题的数据，标注"[样本量=1，基于话题X]"并相应降低确定性
       - 不得使用星座/MBTI/血型/生肖等外部归类体系
 
-### 第五部分：群友信息速查（附件）
+### 第六部分：群友信息速查（附件）
 
 8. 从 ledger_v3 中提取 status=verified_by_crosscheck 或 confirmed 的条目，按发言人分组：
    ```
@@ -87,6 +99,6 @@ Read references/anti-hallucination.md 获取完整规则。速查：
    ZZ（据其自述，可信度：低）：住在XX ← 仅提及1次，语境不明确
    ```
 
-### 第六部分：待人工复核
+### 第七部分：待人工复核
 
 9. 列出所有 needs_human_review 的矛盾项，每项标注源消息编号
