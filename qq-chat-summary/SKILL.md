@@ -179,7 +179,7 @@ for log in merge_info['merge_log']:
 
 1. **必须先** `Read references/stage2-topic-summary.md` 获取完整prompt模板。
 
-2. 对合并后的每个话题，依次（或并行）执行以下操作：
+2. 对合并后的每个话题执行以下操作。**如果话题数量 > 1，必须使用 Agent 工具并行处理所有话题——每个话题一个独立的Agent调用，同时进行。并行处理的总耗时 = max(各话题耗时)，而非串行的 sum(各话题耗时)。**
 
    a) 准备该话题的数据：
       - `{TOPIC_MESSAGES}` = 该话题涉及的原始消息文本（跳过 `noise_msg_ids`）
