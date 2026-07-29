@@ -47,7 +47,7 @@ description: >
    - `2_topic_{topic_id}_output.json` / `2_all_topics_bundle.json`
    - `2_post_ledger_v2.json`
    - `2_5_cross_validation.json` / `2_5_ledger_v3.json`
-   - `FINAL_SUMMARY.md` / `FINAL_ledger_v3.json`
+   - `FINAL_SUMMARY.md`
 
    每条JSON输出必须有统一的顶层结构：`{"stage": "XX", "timestamp": "...", "data": {...}}`
 
@@ -125,7 +125,7 @@ description: >
 
 **参考文档**：`references/stage3-global-summary.md` — 含完整prompt模板 + 详尽输出原则 + 七部分输出结构。
 
-**目标**：生成最终markdown总结和 ledger v3。流程结束。
+**目标**：生成最终markdown总结。流程结束。
 
 入职后 Read 该文档。
 
