@@ -65,23 +65,29 @@ description: >
 
 ---
 
-### 阶段1A — 噪音清洗
+### 阶段1A — 噪音清洗 ⚠️分片时必须并行Agent
 
 **参考文档**：`references/stage1a-noise-filter.md` — 含完整prompt模板 + 切片参数读取 + 持久化代码。
 
 **目标**：识别无意义长文本噪音，标记 noise_msg_ids。
 
-入职后 Read 该文档，获取完整prompt和操作代码。
+**强制并行**：如果阶段0确定的 mode == "sharded"，则**你必须使用 Agent 工具一次性并行分发所有分片Agent**。
+不可逐个串行调用。分片数 = ceil(消息总数 / CHUNK_SIZE)。所有Agent完成后汇总去重。
+
+入职后 Read 该文档并立即执行。
 
 ---
 
-### 阶段1B — 话题拆解 + 热力计算 + 登记表初建
+### 阶段1B — 话题拆解 + 热力计算 + 登记表初建 ⚠️分片时必须并行Agent
 
 **参考文档**：`references/stage1b-topic-split.md` — 含完整prompt模板 + 持久化代码。
 
 **目标**：将清洗后的聊天记录拆分为话题，计算热力值和AI权重，初建登记表（含 context_confidence）。
 
-入职后 Read 该文档，获取完整prompt、输出JSON schema和操作代码。
+**强制并行**：如果 mode == "sharded"，则**你必须使用 Agent 工具一次性并行分发所有分片Agent**。
+所有Agent完成后执行程序化合并（merge_utils.py），最后1次AI做全局审视。
+
+入职后 Read 该文档并立即执行。
 
 ---
 
@@ -93,13 +99,16 @@ description: >
 
 ---
 
-### 阶段2 — 逐话题总结 + 登记表校对 + 性格观察（并行Agent）
+### 阶段2 — 逐话题总结 + 登记表校对 + 性格观察 ⚠️强制并行Agent
 
 **参考文档**：`references/stage2-topic-summary.md` — 含完整prompt模板 + 并行规则 + 持久化代码。
 
-**目标**：对每个话题独立做深度总结，校对登记表，记录性格观察。话题 > 1 时必须并行Agent处理。
+**目标**：对每个话题独立做深度总结，校对登记表，记录性格观察。
 
-入职后 Read 该文档。
+**强制并行（不可违反）**：话题数 > 1 时，**你必须使用 Agent 工具一次性并行分发所有话题Agent**。
+每个话题一个独立Agent。不允许串行逐个处理。并行耗时 = max(各话题)，串行耗时 = sum(各话题)。
+
+入职后 Read 该文档并立即并行分发。
 
 ---
 
