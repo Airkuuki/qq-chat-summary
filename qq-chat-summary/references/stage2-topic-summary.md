@@ -138,6 +138,11 @@ import json, os
 
 upload_dir = "{UPLOAD_DIR}"
 topic_id = {topic_id}
+
+# 2_topic_{topic_id}_output.json — 本阶段的单话题输出文件
+# 命名规则: 2_topic_1_output.json, 2_topic_2_output.json, ...
+# 每个话题一个独立文件，被阶段2.5和阶段3读取
+# 另有一个汇总文件 2_all_topics_bundle.json（由主流程合并所有话题后生成）
 path = os.path.join(upload_dir, f"2_topic_{topic_id}_output.json")
 output = {
     "stage": "2",

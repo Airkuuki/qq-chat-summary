@@ -146,6 +146,10 @@ Read references/anti-hallucination.md 获取完整规则。以下为速查：
 import json, os
 
 upload_dir = "{UPLOAD_DIR}"
+
+# 1B_session_output.json — 本阶段的输出文件
+# 包含话题列表、个人信息登记表v1（含context_confidence初标）
+# 被阶段1.5（话题合并）、阶段2（登记表校对）、阶段2后（Delta合并）读取
 path = os.path.join(upload_dir, "1B_session_output.json")
 output = {
     "stage": "1B",

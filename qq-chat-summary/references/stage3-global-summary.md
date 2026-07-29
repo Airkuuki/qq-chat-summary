@@ -114,13 +114,17 @@ import json, os
 
 upload_dir = "{UPLOAD_DIR}"
 
-# 1. 最终markdown总结
+# 1. FINAL_SUMMARY.md — 最终群聊总结（人类可读markdown）
+#    七部分结构：讨论总览→话题详述→话题总结文档→待办决议→性格分析→信息速查→待复核
+#    这是整个流水线的最终产物，适合直接转发到群聊
 path_md = os.path.join(upload_dir, "FINAL_SUMMARY.md")
 with open(path_md, "w", encoding="utf-8") as f:
     f.write(<你的markdown总结>)
 print(f"[最终输出] 群聊总结 -> {path_md}")
 
-# 2. 最终登记表
+# 2. FINAL_ledger_v3.json — 最终登记表（机器可读JSON）
+#    status=verified_by_crosscheck 或 confirmed 的条目，带 context_confidence 标注
+#    可作为下一次对该群总结时的"已有画像"输入
 path_v3 = os.path.join(upload_dir, "FINAL_ledger_v3.json")
 with open(path_v3, "w", encoding="utf-8") as f:
     json.dump(<你的ledger_v3>, f, ensure_ascii=False, indent=2)

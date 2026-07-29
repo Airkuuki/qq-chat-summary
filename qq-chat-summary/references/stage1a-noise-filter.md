@@ -135,9 +135,10 @@ GET OUT！GET OUT！GET OUT！GET OUT!哈~~~~~~~~~~~~
 ```python
 import json, os
 
-# upload_dir 由主流程传入（阶段0输出的目录路径）
 upload_dir = "{UPLOAD_DIR}"
 
+# 1A_noise_msg_ids.json — 本阶段的输出文件
+# 包含被标记为噪音的消息ID列表，后续阶段1B/2/3均需读取以跳过噪音消息
 noise_path = os.path.join(upload_dir, "1A_noise_msg_ids.json")
 output = {
     "stage": "1A",

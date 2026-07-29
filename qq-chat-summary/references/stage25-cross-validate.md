@@ -146,7 +146,9 @@ import json, os
 
 upload_dir = "{UPLOAD_DIR}"
 
-# 1. 写交叉验证结果
+# 1. 2_5_cross_validation.json — 交叉验证结果
+#    包含裁决、验证一致条目、性格审计、废弃条目、待人工复核清单
+#    被阶段3读取用于最终摘要和性格分析
 path_cv = os.path.join(upload_dir, "2_5_cross_validation.json")
 output_cv = {
     "stage": "2.5",
@@ -163,7 +165,9 @@ with open(path_cv, "w", encoding="utf-8") as f:
     json.dump(output_cv, f, ensure_ascii=False, indent=2)
 print(f"[持久化] 交叉验证结果 -> {path_cv}")
 
-# 2. 写最终登记表
+# 2. 2_5_ledger_v3.json — 最终登记表v3
+#    经过多轮校对+裁决的最终可信版本，仅包含 verified_by_crosscheck 或 confirmed 条目
+#    被阶段3读取用于"群友信息速查"附件
 path_v3 = os.path.join(upload_dir, "2_5_ledger_v3.json")
 output_v3 = {
     "stage": "2.5",
