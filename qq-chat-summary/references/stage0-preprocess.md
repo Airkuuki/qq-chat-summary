@@ -32,8 +32,29 @@
 ```python
 import sys, json, os, dataclasses
 from datetime import datetime, timezone
+from pathlib import Path
 
-sys.path.insert(0, r'C:\Users\C\Desktop\work station\qq-chat-summary\qq-chat-summary\assets')
+# 自动定位 skill 的 assets 目录
+# SKILL_BASE 为当前 skill 的根目录（SKILL.md 所在目录）
+# 如果不在已知位置，尝试从当前工作目录向上搜索
+skill_base = None
+for candidate in [
+    Path(__file__).resolve().parent.parent,  # 从本文件的 references/../
+    Path.cwd(),
+    Path.home() / ".claude" / "skills" / "qq-chat-summary",
+]:
+    assets_dir = candidate / "assets"
+    if (assets_dir / "format_parser.py").exists():
+        skill_base = candidate
+        break
+
+if skill_base is None:
+    raise FileNotFoundError(
+        "无法找到 qq-chat-summary skill 的 assets 目录。"
+        "请确保 skill 已正确安装。"
+    )
+
+sys.path.insert(0, str(skill_base / "assets"))
 from format_parser import detect_and_parse, format_messages, get_stats
 
 # PATH = 用户提供的文件路径
