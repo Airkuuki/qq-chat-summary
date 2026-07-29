@@ -1,6 +1,40 @@
 # 阶段1A — 噪音清洗
 
-## 角色
+## 操作步骤
+
+1. Read 本文件获取完整prompt模板。
+
+2. **读取切片参数**：
+   ```python
+   import json, os
+   upload_dir = "阶段0输出的upload_dir路径"
+   params = json.load(open(os.path.join(upload_dir, "00_pipeline_params.json")))
+   CHUNK_SIZE = params["data"]["CHUNK_SIZE"]
+   OVERLAP = params["data"]["OVERLAP"]
+   mode = params["data"]["mode"]
+   ```
+
+3. **判断是否需要分片**：
+   - mode == "direct" → 单次调用：读取 `{upload_dir}/00_chat_formatted.txt`，将全部文本填入prompt模板，调用AI
+   - mode == "sharded" → 分片并行Agent模式：按 CHUNK_SIZE/OVERLAP 切片，每片一个Agent并行处理。所有Agent完成后汇总 noise_msg_ids 并去重
+
+4. 调用AI（单次或多Agent），使用下方prompt模板，获取 noise_msg_ids。
+
+5. **持久化输出**：
+   ```python
+   import json, os
+   noise_path = os.path.join(upload_dir, "1A_noise_msg_ids.json")
+   output = {"stage": "1A", "timestamp": "...", "data": {"noise_msg_ids": [...], "noise_summary": {...}}}
+   with open(noise_path, "w", encoding="utf-8") as f:
+       json.dump(output, f, ensure_ascii=False, indent=2)
+   print(f"[持久化] 噪音ID列表 -> {noise_path}")
+   ```
+
+6. 输出摘要，声明"阶段1A完成，进入阶段1B..."。
+
+---
+
+## 角色（Prompt模板——发送给AI的内容）
 
 你是一个群聊消息过滤器。下面是本次需要分析的全部消息列表。
 

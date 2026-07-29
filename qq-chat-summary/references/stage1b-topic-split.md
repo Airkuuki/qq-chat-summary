@@ -1,6 +1,30 @@
 # 阶段1B — 话题拆解 + 热力计算 + 个人信息登记表初建
 
-## 角色
+## 操作步骤
+
+1. Read 本文件获取完整prompt模板。
+
+2. **读取切片参数**：从 `00_pipeline_params.json` 读取 CHUNK_SIZE, OVERLAP, mode
+
+3. **判断是否需要分片**：
+   - mode == "direct" → 单次调用
+   - mode == "sharded" → 分片并行Agent + 程序化合并 + 1次AI全局审视（见 chunk-merge-algorithm.md）
+
+4. 调用AI（使用下方prompt模板），获取JSON输出。
+
+5. **持久化输出**：
+   ```python
+   import json, os
+   path = os.path.join(upload_dir, "1B_session_output.json")
+   output = {"stage": "1B", "timestamp": "...", "data": stage1b_output}
+   with open(path, "w", encoding="utf-8") as f:
+       json.dump(output, f, ensure_ascii=False, indent=2)
+   print(f"[持久化] 阶段1B输出 -> {path}")
+   ```
+
+---
+
+## 角色（Prompt模板——发送给AI的内容）
 
 你是一个群聊分析助手。下面是一段QQ群聊记录（已经过噪音清洗，标记了 noise_msg_ids）。请完成以下任务，严格按JSON格式输出。
 
