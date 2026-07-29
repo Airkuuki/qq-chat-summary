@@ -40,105 +40,166 @@ description: >
 
 5. **程序化阶段**：阶段0、1.5、2后是Python代码步骤。你执行代码后显示统计信息，随即进入下一阶段。
 
+6. **数据持久化铁律**：Agent的返回结果存在于对话上下文，不会自动变成文件。每个产生数据的阶段末尾，必须用Python代码将数据写入磁盘文件，用 `print()` 输出文件的绝对路径。绝不要用"请将结果保存到xxx"来指代——必须执行实际的写入代码。
+
+7. **统一的文件输出规范**：
+   所有中间产物和最终输出均写入用户上传文件的同一目录（upload_dir）。
+   阶段0获取此路径，后续所有阶段使用该路径。
+
+   命名规范（{upload_dir} 为上传文件所在目录）：
+   - 00_chat_formatted.txt, 00_extraction_result.json, 00_pipeline_params.json
+   - 1A_noise_msg_ids.json
+   - 1B_session_output.json
+   - 1_5_merged_topics.json
+   - 2_topic_{topic_id}_output.json, 2_all_topics_bundle.json
+   - 2_post_ledger_v2.json
+   - 2_5_cross_validation.json, 2_5_ledger_v3.json
+   - FINAL_SUMMARY.md, FINAL_ledger_v3.json
+
+   每条JSON输出必须有统一的顶层结构：{"stage": "XX", "timestamp": "...", "data": {...}}
+
 ---
 
 ## 完整流程（共7步）
 
 ### 阶段0 — 格式归一化（程序化）
 
-**目标**：将用户提供的聊天记录文件转换为统一格式的文本，供后续AI调用使用。
+**目标**：将聊天记录文件转为统一格式文本。确定切片参数。所有中间产物写入上传文件同目录。
 
 **操作步骤**：
 
-1. 接收用户输入的文件路径（或让用户提供路径）
-2. 执行以下Python代码：
+1. 用户提供文件路径。
+
+2. **切片参数确认**：
+   - 如果用户已在初始消息中指定了切片大小（如"用1500的切片"），直接使用
+   - 如果用户未指定且消息量 ≤ 1000条 → 直接模式（mode="direct"），跳过询问
+   - 如果用户未指定且消息量 > 1000条 → 向用户询问：
+
+   ```
+   检测到 {N} 条消息。请选择处理模式：
+   - 直接模式：输入 "direct"（≤1000条推荐）
+   - 默认推荐：输入 "1000" 或直接回车（CHUNK_SIZE=1000, OVERLAP=100）
+   - 大切片：输入 "2000"（CHUNK_SIZE=2000, OVERLAP=200）
+   - 小切片：输入 "500"（CHUNK_SIZE=500, OVERLAP=50）
+   - 自定义：输入 "1500/150"（每片1500条，重叠150条）
+   ```
+   等待用户回复。如用户直接回车无输入，使用默认值 CHUNK_SIZE=1000, OVERLAP=100。
+
+3. 执行以下Python代码：
 
 ```python
-import sys
+import sys, json, os, dataclasses
+from datetime import datetime, timezone
+
 sys.path.insert(0, r'C:\Users\C\Desktop\work station\qq-chat-summary\qq-chat-summary\assets')
 from format_parser import detect_and_parse, format_messages, get_stats
 
-# 将 PATH 替换为用户提供的实际文件路径
+# PATH = 用户提供的文件路径
+upload_dir = os.path.dirname(os.path.abspath(r'PATH'))
 result = detect_and_parse(r'PATH')
+
 print(f"群名: {result.chat_name}")
 print(f"原始格式: {result.source_format}")
 print(f"消息总数: {result.total_messages}")
 print(f"参与人数: {len(result.participants)}")
 print(f"时间范围: {result.time_range}")
 
-# 格式化为AI可读文本（带消息编号，用于后续 source_msg_id 锚定）
+# 格式化为AI可读文本
 formatted = format_messages(result.messages, include_ids=True, include_time=True)
-
-# 保存到临时文件供后续阶段使用
-import tempfile, os
-tmpdir = tempfile.mkdtemp()
-filepath = os.path.join(tmpdir, "chat_formatted.txt")
+filepath = os.path.join(upload_dir, "00_chat_formatted.txt")
 with open(filepath, "w", encoding="utf-8") as f:
     f.write(formatted)
-print(f"格式化文本已保存到: {filepath}")
-print(f"文本长度: {len(formatted)} 字符")
+print(f"[持久化] 格式化文本 -> {filepath}")
 
-# 同时保存 result 对象供后续使用
-import json, dataclasses
+# 保存解析结果
 class MsgEncoder(json.JSONEncoder):
     def default(self, o):
         if dataclasses.is_dataclass(o):
             return dataclasses.asdict(o)
         return super().default(o)
 
-result_path = os.path.join(tmpdir, "extraction_result.json")
+result_path = os.path.join(upload_dir, "00_extraction_result.json")
 with open(result_path, "w", encoding="utf-8") as f:
-    json.dump(result, f, cls=MsgEncoder, ensure_ascii=False, indent=2)
+    json.dump({"stage": "00", "timestamp": datetime.now(timezone.utc).isoformat(),
+               "data": result}, f, cls=MsgEncoder, ensure_ascii=False, indent=2)
+print(f"[持久化] 解析结果 -> {result_path}")
+
+# 写入流水线参数（CHUNK_SIZE/OVERLAP/mode 来自步骤2的确认）
+params = {"CHUNK_SIZE": chunk_size, "OVERLAP": overlap, "mode": mode}
+params_path = os.path.join(upload_dir, "00_pipeline_params.json")
+with open(params_path, "w") as f:
+    json.dump({"stage": "00", "timestamp": datetime.now(timezone.utc).isoformat(),
+               "data": params}, f)
+print(f"[持久化] 流水线参数 -> {params_path}")
+print(f"[目录] upload_dir = {upload_dir}")
 ```
 
-3. 输出统计信息，声明"阶段0完成，进入阶段1A..."
-
-4. **模式判断**：如果 `result.total_messages > 安全阈值`，后续阶段1B使用分片模式B（CHUNK_SIZE=1000, OVERLAP=100，详见 `references/chunk-merge-algorithm.md`）；否则使用直接模式A。
+4. 输出统计信息，声明"阶段0完成，进入阶段1A..."。**必须显式输出 `upload_dir` 的绝对路径**，后续阶段依赖此路径。
 
 ---
 
-### 阶段1A — 噪音清洗（1次AI调用）
+### 阶段1A — 噪音清洗（必要时分片并行Agent）
 
-**目标**：识别出群聊中的无意义长文本噪音（转发段子、梗复制、学术名词堆砌、缝合怪），标记其消息编号，使其不参与后续所有分析。
+**目标**：识别出群聊中的无意义长文本噪音，标记其消息编号。
 
 **操作步骤**：
 
-1. **必须先** `Read references/stage1a-noise-filter.md` 获取完整prompt模板。该文件包含4条真实噪音案例和上下文判断原则。
+1. Read `references/stage1a-noise-filter.md` 获取完整prompt模板。
 
-2. 将 `{MESSAGES_TEXT}` 替换为阶段0输出的格式化文本（`filepath` 中的内容），填入prompt模板。
+2. **读取切片参数**：
+   ```python
+   import json, os
+   upload_dir = "阶段0输出的upload_dir路径"
+   params = json.load(open(os.path.join(upload_dir, "00_pipeline_params.json")))
+   CHUNK_SIZE = params["data"]["CHUNK_SIZE"]
+   OVERLAP = params["data"]["OVERLAP"]
+   mode = params["data"]["mode"]
+   ```
 
-3. 调用AI，获取JSON输出。解析得到 `noise_msg_ids` 列表和 `noise_summary`。
+3. **判断是否需要分片**：
+   - mode == "direct" → 单次调用：读取 `{upload_dir}/00_chat_formatted.txt`，将全部文本填入prompt模板，调用AI
+   - mode == "sharded" → 分片并行Agent模式：按 CHUNK_SIZE/OVERLAP 切片，每片一个Agent并行处理。所有Agent完成后汇总 noise_msg_ids 并去重
 
-4. 将 `noise_msg_ids` 保存（后续阶段1B、2、3都需要用到来跳过噪音消息）。
+4. 调用AI（单次或多Agent），获取 noise_msg_ids。
 
-5. 输出摘要，声明"阶段1A完成，进入阶段1B..."。
+5. **持久化输出**：
+   ```python
+   noise_path = os.path.join(upload_dir, "1A_noise_msg_ids.json")
+   output = {"stage": "1A", "timestamp": "...", "data": {"noise_msg_ids": [...], "noise_summary": {...}}}
+   with open(noise_path, "w", encoding="utf-8") as f:
+       json.dump(output, f, ensure_ascii=False, indent=2)
+   print(f"[持久化] 噪音ID列表 -> {noise_path}")
+   ```
 
-**参考文档**：`references/stage1a-noise-filter.md`
+6. 输出摘要，声明"阶段1A完成，进入阶段1B..."。
 
 ---
 
-### 阶段1B — 话题拆解 + 热力计算 + 登记表初建（1次AI调用）
+### 阶段1B — 话题拆解 + 热力计算 + 登记表初建（必要时分片并行Agent）
 
-**目标**：将清洗后的聊天记录拆分为独立话题，计算每个话题的热力值和AI权重，同时初建个人信息登记表。
+**目标**：将清洗后的聊天记录拆分为独立话题，计算热力值和AI权重，初建登记表。
 
 **操作步骤**：
 
-1. **必须先** `Read references/stage1b-topic-split.md` 获取完整prompt模板。
+1. Read `references/stage1b-topic-split.md` 获取完整prompt。
 
-2. 准备输入数据：
-   - `{CHAT_LOG}` = 阶段0的格式化文本（但跳过 `noise_msg_ids` 中的消息行）
-   - 如果是分片模式B，按 `references/chunk-merge-algorithm.md` 的描述进行分片→逐片分析→合并→全局审视
+2. **读取切片参数**（同阶段1A步骤2，从 `00_pipeline_params.json` 读取 CHUNK_SIZE, OVERLAP, mode）。
 
-3. 调用AI，获取JSON输出。必须包含：
-   - `session_meta`：消息总数、噪音数、时间范围、参与人数、话题数
-   - `topics[]`：每个话题的完整信息（topic_id, topic_name, time_range, msg_count, participants, heat_score, ai_weight, key_message_ids, summary_hint（50-150字详细说明）, related_to, relation_type）
-   - `person_ledger[]`：初次登记的个人信息条目（person, field, value, source_msg_ids, status="unverified", context_confidence, context_assessment）
+3. **判断是否需要分片**：
+   - mode == "direct" → 单次调用
+   - mode == "sharded" → 分片并行Agent + 程序化合并 + 1次AI全局审视
 
-4. 保存 `topics` 和 `person_ledger`（这是 ledger v1），供后续阶段使用。
+4. 调用AI，获取JSON输出。
 
-5. 输出摘要，声明"阶段1B完成，进入阶段1.5..."。
-
-**参考文档**：`references/stage1b-topic-split.md`、`references/person-ledger.md`
+5. **持久化输出**：
+   ```python
+   import json
+   path = os.path.join(upload_dir, "1B_session_output.json")
+   output = {"stage": "1B", "timestamp": "...", "data": stage1b_output}
+   with open(path, "w", encoding="utf-8") as f:
+       json.dump(output, f, ensure_ascii=False, indent=2)
+   print(f"[持久化] 阶段1B输出 -> {path}")
+   ```
 
 ---
 
