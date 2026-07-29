@@ -35,9 +35,15 @@ description: >
 
 5. **程序化阶段**：阶段0、1.5、2后是Python代码步骤。执行完代码后显示统计信息，随即进入下一阶段。
 
-6. **数据持久化铁律**：Agent返回结果不会自动变成文件。每个产生数据的阶段末尾，必须用Python代码将数据写入 `upload_dir`，用 `print()` 输出绝对路径。**不写文件 = 数据丢失。**
+6. **禁止重新发明轮子**：本skill已在 `assets/` 中提供了现成的Python工具模块：
+   - `format_parser.py` — 5种QQChatExporter格式的自动检测与归一化（`detect_and_parse()` / `format_messages()`）
+   - `merge_utils.py` — 话题合并（`merge_related_topics()`）和Delta合并（`merge_ledger_deltas()`）
+   **绝不要自己重新写解析逻辑或合并逻辑。** 直接 `import` 使用上述模块的函数。
+   各阶段reference文档中已包含正确的调用代码，照做即可。
 
-7. **统一的文件输出规范**：所有产物写入 `upload_dir`（上传文件的同一目录）。
+7. **数据持久化铁律**：Agent返回结果不会自动变成文件。每个产生数据的阶段末尾，必须用Python代码将数据写入 `upload_dir`，用 `print()` 输出绝对路径。**不写文件 = 数据丢失。**
+
+8. **统一的文件输出规范**：所有产物写入 `upload_dir`（上传文件的同一目录）。
 
    命名规范：
    - `00_chat_formatted.txt` / `00_extraction_result.json` / `00_pipeline_params.json`
