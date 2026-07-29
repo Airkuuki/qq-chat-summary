@@ -126,3 +126,40 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 ## 该话题的消息
 
 {TOPIC_MESSAGES}
+
+---
+
+## 持久化输出指令（最高优先级）
+
+完成总结后，你必须将输出写入文件。**这是Agent必须执行的步骤，不要跳过。**
+
+```python
+import json, os
+
+upload_dir = "{UPLOAD_DIR}"
+topic_id = {topic_id}
+path = os.path.join(upload_dir, f"2_topic_{topic_id}_output.json")
+output = {
+    "stage": "2",
+    "topic_id": topic_id,
+    "timestamp": "{TIMESTAMP}",
+    "data": {
+        "topic_id": <你的topic_id>,
+        "topic_name": "<你的topic_name>",
+        "summary_level": "<你的summary_level>",
+        "discussion_flow": "<你的discussion_flow>",
+        "key_points": <你的key_points>,
+        "conclusion": "<你的conclusion>",
+        "action_items": <你的action_items>,
+        "standout_quotes": <你的standout_quotes>,
+        "personality_observations": <你的personality_observations>,
+        "hallucination_self_check": <你的hallucination_self_check>,
+        "ledger_delta": <你的ledger_delta>
+    }
+}
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(output, f, ensure_ascii=False, indent=2)
+print(f"[持久化] 话题{topic_id}输出 -> {path}")
+```
+
+必须用你实际的JSON结果替换所有 `<...>` 占位符。

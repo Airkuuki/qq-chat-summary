@@ -102,3 +102,29 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 ### 第七部分：待人工复核
 
 9. 列出所有 needs_human_review 的矛盾项，每项标注源消息编号
+
+---
+
+## 持久化输出指令（最高优先级）
+
+生成最终总结后，你必须将输出写入文件。**这是Agent必须执行的步骤，不要跳过。**
+
+```python
+import json, os
+
+upload_dir = "{UPLOAD_DIR}"
+
+# 1. 最终markdown总结
+path_md = os.path.join(upload_dir, "FINAL_SUMMARY.md")
+with open(path_md, "w", encoding="utf-8") as f:
+    f.write(<你的markdown总结>)
+print(f"[最终输出] 群聊总结 -> {path_md}")
+
+# 2. 最终登记表
+path_v3 = os.path.join(upload_dir, "FINAL_ledger_v3.json")
+with open(path_v3, "w", encoding="utf-8") as f:
+    json.dump(<你的ledger_v3>, f, ensure_ascii=False, indent=2)
+print(f"[最终输出] 登记表 -> {path_v3}")
+```
+
+必须用你实际的markdown文本和JSON对象替换 `<...>` 占位符。

@@ -125,3 +125,31 @@ GET OUT！GET OUT！GET OUT！GET OUT!哈~~~~~~~~~~~~
 ## 消息列表
 
 {MESSAGES_TEXT}
+
+---
+
+## 持久化输出指令（最高优先级）
+
+完成噪音识别后，你必须将输出写入文件。**这是Agent必须执行的步骤，不要跳过。**
+
+```python
+import json, os
+
+# upload_dir 由主流程传入（阶段0输出的目录路径）
+upload_dir = "{UPLOAD_DIR}"
+
+noise_path = os.path.join(upload_dir, "1A_noise_msg_ids.json")
+output = {
+    "stage": "1A",
+    "timestamp": "{TIMESTAMP}",
+    "data": {
+        "noise_msg_ids": <你的noise_msg_ids>,
+        "noise_summary": <你的noise_summary>
+    }
+}
+with open(noise_path, "w", encoding="utf-8") as f:
+    json.dump(output, f, ensure_ascii=False, indent=2)
+print(f"[持久化] 噪音ID列表 -> {noise_path}")
+```
+
+必须用你实际的JSON结果替换 `<你的noise_msg_ids>` 和 `<你的noise_summary>`。

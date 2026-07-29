@@ -135,3 +135,30 @@ Read references/anti-hallucination.md 获取完整规则。以下为速查：
 ## 聊天记录
 
 {CHAT_LOG}
+
+---
+
+## 持久化输出指令（最高优先级）
+
+完成分析后，你必须将输出写入文件。**这是Agent必须执行的步骤，不要跳过。**
+
+```python
+import json, os
+
+upload_dir = "{UPLOAD_DIR}"
+path = os.path.join(upload_dir, "1B_session_output.json")
+output = {
+    "stage": "1B",
+    "timestamp": "{TIMESTAMP}",
+    "data": {
+        "session_meta": <你的session_meta>,
+        "topics": <你的topics>,
+        "person_ledger": <你的person_ledger>
+    }
+}
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(output, f, ensure_ascii=False, indent=2)
+print(f"[持久化] 阶段1B输出 -> {path}")
+```
+
+必须用你实际的JSON结果替换 `<你的session_meta>`、`<你的topics>`、`<你的person_ledger>`。

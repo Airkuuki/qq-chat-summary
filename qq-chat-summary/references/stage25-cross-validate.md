@@ -134,3 +134,48 @@ Read references/personality-analysis.md 获取规则。输出：
   }
 }
 ```
+
+---
+
+## 持久化输出指令（最高优先级）
+
+完成交叉验证后，你必须将两份输出写入文件。**这是Agent必须执行的步骤，不要跳过。**
+
+```python
+import json, os
+
+upload_dir = "{UPLOAD_DIR}"
+
+# 1. 写交叉验证结果
+path_cv = os.path.join(upload_dir, "2_5_cross_validation.json")
+output_cv = {
+    "stage": "2.5",
+    "timestamp": "{TIMESTAMP}",
+    "data": {
+        "adjudications": <你的adjudications>,
+        "verified_consistent": <你的verified_consistent>,
+        "personality_audit": <你的personality_audit>,
+        "discarded": <你的discarded>,
+        "needs_human_review": <你的needs_human_review>
+    }
+}
+with open(path_cv, "w", encoding="utf-8") as f:
+    json.dump(output_cv, f, ensure_ascii=False, indent=2)
+print(f"[持久化] 交叉验证结果 -> {path_cv}")
+
+# 2. 写最终登记表
+path_v3 = os.path.join(upload_dir, "2_5_ledger_v3.json")
+output_v3 = {
+    "stage": "2.5",
+    "timestamp": "{TIMESTAMP}",
+    "data": {
+        "ledger_v3": <你的ledger_v3>,
+        "ledger_v3_summary": <你的ledger_v3_summary>
+    }
+}
+with open(path_v3, "w", encoding="utf-8") as f:
+    json.dump(output_v3, f, ensure_ascii=False, indent=2)
+print(f"[持久化] 最终登记表 -> {path_v3}")
+```
+
+必须用你实际的JSON结果替换所有 `<...>` 占位符。
