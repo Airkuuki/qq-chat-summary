@@ -129,25 +129,29 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 
 ---
 
-## 持久化输出指令（最高优先级）
+## 持久化输出指令（最高优先级——不可违反）
 
-完成总结后，你必须将输出写入文件。**这是Agent必须执行的步骤，不要跳过。**
+完成总结后，**你必须立即自行将输出写入文件**。这是Agent必须执行的强制步骤，不要跳过，不要仅返回文本给母Agent。
+
+**为什么必须自行写文件**：话题数 > 1 时，母Agent并行分发了多个话题Agent。主流程（母Agent）的上下文窗口专注于调度和进度追踪，**不会替你写文件**。你必须自己执行下面的Python代码，将你的总结写入磁盘。如果你不写，你的话题总结就永久丢失了。
+
+### 分片Agent专属写文件指令（每次单话题Agent执行自己的输出时）：
 
 ```python
-import json, os
+import json, os, sys
+from datetime import datetime, timezone
 
 upload_dir = "{UPLOAD_DIR}"
 topic_id = {topic_id}
 
-# 2_topic_{topic_id}_output.json — 本阶段的单话题输出文件
-# 命名规则: 2_topic_1_output.json, 2_topic_2_output.json, ...
-# 每个话题一个独立文件，被阶段2.5和阶段3读取
-# 另有一个汇总文件 2_all_topics_bundle.json（由主流程合并所有话题后生成）
+# ⚠️ 注意文件名: 2_topic_{topic_id}_output.json — 每个话题独立文件
+# 其他话题Agent在写入 2_topic_1_output.json, 2_topic_3_output.json 等文件
+# 你只负责自己的话题文件，不要修改其他话题文件
 path = os.path.join(upload_dir, f"2_topic_{topic_id}_output.json")
 output = {
     "stage": "2",
     "topic_id": topic_id,
-    "timestamp": "{TIMESTAMP}",
+    "timestamp": datetime.now(timezone.utc).isoformat(),
     "data": {
         "topic_id": <你的topic_id>,
         "topic_name": "<你的topic_name>",
@@ -162,9 +166,13 @@ output = {
         "ledger_delta": <你的ledger_delta>
     }
 }
+
+# 如果目录不存在则创建
+os.makedirs(upload_dir, exist_ok=True)
+
 with open(path, "w", encoding="utf-8") as f:
     json.dump(output, f, ensure_ascii=False, indent=2)
-print(f"[持久化] 话题{topic_id}输出 -> {path}")
+print(f"[持久化] 话题{topic_id}「{topic_name}」输出 -> {path}")
 ```
 
-必须用你实际的JSON结果替换所有 `<...>` 占位符。
+必须用你实际的JSON结果替换所有 `<...>` 占位符。**只输出上述Python代码的执行结果和一句简短确认，不要在此之后输出任何其他内容。**

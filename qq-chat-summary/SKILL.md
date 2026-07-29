@@ -41,13 +41,13 @@ description: >
    **绝不要自己重新写解析逻辑或合并逻辑。** 直接 `import` 使用上述模块的函数。
    各阶段reference文档中已包含正确的调用代码，照做即可。
 
-7. **数据持久化铁律**：Agent返回结果不会自动变成文件。每个产生数据的阶段末尾，必须用Python代码将数据写入 `upload_dir`，用 `print()` 输出绝对路径。**不写文件 = 数据丢失。**
+7. **数据持久化铁律**：子Agent返回结果不会自动变成文件。**每个子Agent收到prompt后，必须在自己的执行过程中自行使用Python代码将结果写入 `upload_dir`**，用 `print()` 输出绝对路径。母Agent只做汇总去重，不替子Agent写文件。**不写文件 = 数据丢失。**
 
 8. **统一的文件输出规范**：所有产物写入 `upload_dir`（上传文件的同一目录）。
 
    命名规范：
    - `00_chat_formatted.txt` / `00_extraction_result.json` / `00_pipeline_params.json`
-   - `1A_noise_msg_ids.json`
+   - `1A_noise_msg_ids.json`（direct模式）/ `1A_noise_chunk_{chunk_id}_msg_ids.json`（sharded模式，分片临时文件，由各Agent自行写入，母Agent汇总）
    - `1B_session_output.json`
    - `1_5_merged_topics.json`
    - `2_topic_{topic_id}_output.json` / `2_all_topics_bundle.json`
@@ -78,7 +78,7 @@ description: >
 **目标**：识别无意义长文本噪音，标记 noise_msg_ids。
 
 **强制并行**：如果阶段0确定的 mode == "sharded"，则**你必须使用 Agent 工具一次性并行分发所有分片Agent**。
-不可逐个串行调用。分片数 = ceil(消息总数 / CHUNK_SIZE)。所有Agent完成后汇总去重。
+不可逐个串行调用。分片数 = ceil(消息总数 / CHUNK_SIZE)。**每个分片Agent自行将噪音识别结果写入 `1A_noise_chunk_{chunk_id}_msg_ids.json`**，不可依赖母Agent回写。所有Agent完成后母Agent汇总各分片文件去重，生成最终 `1A_noise_msg_ids.json`。
 
 入职后 Read 该文档并立即执行。
 
@@ -113,6 +113,7 @@ description: >
 
 **强制并行（不可违反）**：话题数 > 1 时，**你必须使用 Agent 工具一次性并行分发所有话题Agent**。
 每个话题一个独立Agent。不允许串行逐个处理。并行耗时 = max(各话题)，串行耗时 = sum(各话题)。
+**每个话题Agent必须自行将总结写入 `2_topic_{topic_id}_output.json`**，不可依赖母Agent回写。母Agent在所有Agent完成后汇总生成 `2_all_topics_bundle.json`。
 
 入职后 Read 该文档并立即并行分发。
 
