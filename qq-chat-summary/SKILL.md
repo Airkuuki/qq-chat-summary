@@ -142,8 +142,8 @@ description: >
 | `references/stage25-cross-validate.md` | 阶段2.5完整prompt + 输出schema | 阶段2.5 |
 | `references/stage3-global-summary.md` | 阶段3完整prompt + 详尽输出原则 | 阶段3 |
 | `references/anti-hallucination.md` | 防幻觉铁律完整版 | 所有AI阶段 |
-| `references/person-ledger.md` | 登记表结构 + context_confidence | 阶段1B/2/2.5/3 |
-| `references/personality-analysis.md` | 性格分析约束 | 阶段2/2.5/3 |
+| `references/person-ledger.md` | 登记表结构、context_confidence | 阶段1B/2/2.5/3 |
+| `references/personality-analysis.md` | 性格分析约束（与person-ledger互补，不重复） | 阶段2/2.5/3 |
 | `references/chunk-merge-algorithm.md` | 话题合并 + Delta合并代码 + 分片参数 | 阶段1.5/2后 |
 | `references/plan.md` | 数据结构 + 配置参数 | 参考用 |
 
