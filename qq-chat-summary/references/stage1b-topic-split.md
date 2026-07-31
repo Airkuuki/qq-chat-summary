@@ -7,19 +7,14 @@
 2. **读取切片参数**：从 `00_pipeline_params.json` 读取 CHUNK_SIZE, OVERLAP, mode
 
 3. **判断是否需要分片**：
-   - mode == "direct" → 单次调用
-   - mode == "sharded" → 分片并行Agent + 程序化合并 + 1次AI全局审视（见 chunk-merge-algorithm.md）
+   - mode == "direct" → 单次调用，Agent自行写入 `1B_session_output.json`
+   - mode == "sharded" → 分片并行Agent（**每个分片写入 `1B_chunk_{chunk_id}_session.json`**）+ 母Agent程序化汇总（分配全局topic_id + 合并person_ledger → `1B_session_output.json`）+ 1次AI全局审视（阶段1B-3，融合跨片话题，见 chunk-merge-algorithm.md）
 
 4. 调用AI（使用下方prompt模板），获取JSON输出。
 
 5. **持久化输出**：
-   ```python
-   import json, os
-   path = os.path.join(upload_dir, "1B_session_output.json")
-   output = {"stage": "1B", "timestamp": "...", "data": stage1b_output}
-   with open(path, "w", encoding="utf-8") as f:
-       json.dump(output, f, ensure_ascii=False, indent=2)
-   print(f"[持久化] 阶段1B输出 -> {path}")
+   - direct 模式：Agent写入 `1B_session_output.json`（见文末 direct 版代码）
+   - sharded 模式：各分片Agent写入 `1B_chunk_{chunk_id}_session.json`，母Agent随后汇总（见文末母Agent汇总代码）
    ```
 
 ---
@@ -35,10 +30,10 @@
 并行规则：
 1. **所有分片必须同时并行，不是串行**——每个分片一个Agent，一起分发。
 2. 每个Agent使用相同的prompt模板（本文件的分片版本），但 `{chunk_id}` 和 `{total_chunks}` 不同。
-3. 分片内消息使用 local_id 编号（从1开始）。跨分片合并后统一用 global_id。
-4. **⚠️ 编号偏移提醒**：你在本分片内看到的编号是**局部编号**（从1开始）。你输出的 `key_message_ids`、`source_msg_ids` 全部是**局部编号**。合并阶段会按你的 `chunk_id` 自动换算为全局编号，**不要自行猜测或重排编号**——原样输出你在消息列表中看到的编号即可。
+3. 分片消息显示**全局编号**：分片文本用 `format_messages(index_of=全局编号回调)` 生成，分片k从 `(k-1)*step+1` 开始编号（剔除噪音后跳号保留）。
+4. **⚠️ 全局编号提醒**：你在本分片内看到的编号是**全局编号**（不是从1的局部编号）。你输出的 `key_message_ids`、`source_msg_ids` 全部是**全局编号**，跨分片一致，合并阶段**无需换算**。**不要自行猜测或重排编号**——原样输出你在消息列表中看到的编号即可。
 
-**噪音消息已剔除**：母Agent在下发 `{CHAT_LOG}` 前已从你的分片中**物理删除噪音消息**，所以你看到的编号是**剔除噪音后的连续编号**。你无需处理噪音ID。
+**噪音消息已在分片内剔除**：母Agent在阶段1A识别出本分片噪音后，**已从你的分片中删除噪音消息**。剔除**只删消息行、不重新编号**——被删编号直接跳号，其余消息保持原全局编号不变。所以你看到的 `{CHAT_LOG}` 不含噪音，编号是**跳号后的全局编号**。你无需处理噪音ID。
 
 **当消息量 ≤ 安全阈值时，在单次调用中直接处理全部消息。**
 
@@ -79,10 +74,13 @@ Read references/anti-hallucination.md 获取完整规则。以下为速查：
   * 参与人数 — 权重30%
   * 消息总长度（讨论深度）— 权重20%
   * 是否有观点碰撞/争论迹象 — 权重10%
-- ai_weight: AI总结权重（0-100），综合考虑：
-  * 信息密度（是否有实质内容）— 权重50%
-  * 讨论完整性（有头有尾，有结论）— 权重30%
-  * 话题独特性（是否区别于日常寒暄）— 权重20%
+- ai_weight: AI总结权重（0-100）。**锚点化打分**：先按下方锚点给三维各打0-100，再加权求和：
+  `ai_weight = 信息密度×0.5 + 讨论完整性×0.3 + 话题独特性×0.2`
+  * **信息密度（权重50%）**：话题里有多少实质信息。0-20纯寒暄/刷屏；20-40零星信息(1-2个事实/观点)；40-60有实质讨论(3-5个信息点)；60-80信息密集(5个以上信息点+观点碰撞)；80-100极高密度(大量事实/决策/待办/完整构思)
+  * **讨论完整性（权重30%）**：是否有头有尾、有结论。0-30无起因无发展被截断；30-60有起因发展但无结论；60-80有起因+发展+阶段性结论(创作/事件未完全定稿但脉络清晰)；80-100完整闭环(起因→讨论→结论→待办)
+  * **话题独特性（权重20%）**：是否区别于日常寒暄。0-30纯闲聊；30-60半闲聊半实质；60-80明确主题/事件；80-100独特事件/深度创作
+  * 各档上限含、下限不含（如"0-20"含20不含0）
+  * **打分示例**：完整创作构思(历史节点+结构+伏笔)→85/65/90→ai_weight=80(详细)；测试AI+哲学UP主掺玩梗→50/65/60→57(标准)；网络梗二创接龙→30/30/25→29(跳过)
 - key_message_ids: 该话题中3-5条核心消息的编号
 - summary_hint: 该话题的详细说明（50-150字），包括话题的起因（如果有）、核心讨论问题、以及讨论的完整度评估
 
@@ -150,13 +148,15 @@ Read references/anti-hallucination.md 获取完整规则。以下为速查：
 
 {CHAT_LOG}
 
-> 说明：`{CHAT_LOG}` 由母Agent填充——消息**已剔除噪音**（noise_msg_ids），编号为剔除后从1开始的连续编号（分片模式为剔除噪音后该分片的局部编号）。
+> 说明：`{CHAT_LOG}` 由母Agent填充——消息**已在分片内剔除噪音**（只删行不重编号），编号为**跳号后的全局编号**（分片k从全局起始编号开始）。
 
 ---
 
 ## 持久化输出指令（最高优先级）
 
 完成分析后，你必须将输出写入文件。**这是Agent必须执行的步骤，不要跳过。**
+
+### 如果你是 direct 模式（处理全部消息的单个Agent）：
 
 ```python
 import json, os
@@ -183,3 +183,113 @@ print(f"[持久化] 阶段1B输出 -> {path}")
 ```
 
 必须用你实际的JSON结果替换 `<你的session_meta>`、`<你的topics>`、`<你的person_ledger>`。
+
+### 如果你是 sharded 模式的一个分片Agent（处理 chunk_id = {CHUNK_ID} 的消息分片）：
+
+**关键**：你必须写入**独立的、带 chunk_id 的文件** `1B_chunk_{chunk_id}_session.json`，**不要写 `1B_session_output.json`**——那是所有分片汇总后的最终文件，由母Agent生成。多个分片写同名文件会互相覆盖。
+
+```python
+import json, os
+from datetime import datetime, timezone
+
+upload_dir = "{UPLOAD_DIR}"
+chunk_id = {CHUNK_ID}
+
+# ⚠️ 文件名: 1B_chunk_{chunk_id}_session.json — 每个分片独立文件
+path = os.path.join(upload_dir, f"1B_chunk_{chunk_id}_session.json")
+output = {
+    "stage": "1B",
+    "chunk_id": chunk_id,
+    "timestamp": datetime.now(timezone.utc).isoformat(),
+    "data": {
+        "session_meta": <你的session_meta>,
+        "topics": <你的topics>,
+        "person_ledger": <你的person_ledger>
+    }
+}
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(output, f, ensure_ascii=False, indent=2)
+print(f"[持久化] 分片{chunk_id}输出 -> {path}")
+
+# --- 写入后自检（必须执行）---
+import json as _json
+with open(path, "r", encoding="utf-8") as f:
+    _check = _json.load(f)
+assert isinstance(_check["data"]["topics"], list) and len(_check["data"]["topics"]) > 0, "topics 必须非空"
+assert isinstance(_check["data"]["person_ledger"], list), "person_ledger 必须是列表"
+assert not _json.dumps(_check, ensure_ascii=False).__contains__("<你的"), "检测到未替换的占位符"
+print(f"[自检] 分片{chunk_id}文件可回读、字段完整、无占位符 → 本Agent完成")
+```
+
+必须用你实际的JSON结果替换 `<你的session_meta>`、`<你的topics>`、`<你的person_ledger>`。
+
+### 母Agent步骤：汇总全部分片 → 1B_session_output.json（sharded 模式）
+
+所有分片Agent完成后，母Agent执行汇总：
+
+```python
+import json, os, glob
+from datetime import datetime, timezone
+
+upload_dir = "阶段0输出的upload_dir路径"
+
+# 1. 收集所有分片文件，按 chunk_id 排序
+chunk_files = sorted(glob.glob(os.path.join(upload_dir, "1B_chunk_*_session.json")),
+                     key=lambda f: int(os.path.basename(f).split("_")[2]))
+if not chunk_files:
+    raise FileNotFoundError("未找到任何 1B_chunk_*_session.json，分片Agent可能未完成")
+
+# 2. 程序化分配全局唯一 topic_id（按片序+片内序号，保证跨片不撞id）
+all_topics = []
+all_ledger = []
+next_tid = 1
+for f in chunk_files:
+    with open(f, "r", encoding="utf-8") as fh:
+        chunk_data = json.load(fh)
+    chunk_id = chunk_data.get("chunk_id")
+    for t in chunk_data["data"]["topics"]:
+        t["chunk_topic_id"] = t.get("topic_id")     # 保留片内id备查
+        t["chunk_id"] = chunk_id
+        t["topic_id"] = next_tid                     # 分配全局唯一id
+        next_tid += 1
+        all_topics.append(t)
+    all_ledger.extend(chunk_data["data"]["person_ledger"])
+
+# 3. person_ledger 并集去重（同人同field合并 source_msg_ids）
+ledger_map = {}
+for e in all_ledger:
+    key = (e.get("person"), e.get("field"))
+    if key not in ledger_map:
+        ledger_map[key] = e
+    else:
+        exist = ledger_map[key]
+        ids = set(exist.get("source_msg_ids", [])) | set(e.get("source_msg_ids", []))
+        exist["source_msg_ids"] = sorted(ids)
+
+# 4. 写最终 1B_session_output.json
+out_path = os.path.join(upload_dir, "1B_session_output.json")
+output = {
+    "stage": "1B",
+    "timestamp": datetime.now(timezone.utc).isoformat(),
+    "data": {
+        "session_meta": {
+            "total_messages": sum(json.load(open(f, encoding="utf-8"))["data"]["session_meta"].get("total_messages", 0)
+                                  for f in chunk_files),
+            "noise_messages": sum(json.load(open(f, encoding="utf-8"))["data"]["session_meta"].get("noise_messages", 0)
+                                  for f in chunk_files),
+            "clean_messages": sum(json.load(open(f, encoding="utf-8"))["data"]["session_meta"].get("clean_messages", 0)
+                                  for f in chunk_files),
+            "topic_count": len(all_topics),
+            "total_participants": len(set(p for e in ledger_map.values() for p in [e.get("person")])),
+        },
+        "topics": all_topics,
+        "person_ledger": list(ledger_map.values()),
+    }
+}
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(output, f, ensure_ascii=False, indent=2)
+print(f"[持久化] 阶段1B汇总输出 -> {out_path}")
+print(f"  共 {len(chunk_files)} 个分片 → {len(all_topics)} 个话题, {len(ledger_map)} 条登记")
+```
+
+> 说明：重叠区消息导致同一话题可能被相邻分片各识别一次。汇总不去重话题（保留全部），**跨片重复/延续话题的融合交给阶段1B-3 的1次AI全局一致性审视**（见 chunk-merge-algorithm.md）。

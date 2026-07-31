@@ -18,9 +18,13 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 ## 输入数据
 
 - 话题总结（已按时钟顺序排列）: {ALL_TOPIC_SUMMARIES_JSON}
+  - 来源：`upload_dir/2_all_topics_bundle.json` 的 `data.topics`（阶段2汇总产物）
 - 各话题的性格观察: {ALL_PERSONALITY_OBSERVATIONS_JSON}
+  - 来源：`upload_dir/2_all_topics_bundle.json` 中各话题的 `data.personality_observations` 汇总
 - 性格审计: {PERSONALITY_AUDIT_JSON}
+  - 来源：`upload_dir/2_5_cross_validation.json` 的 `data.personality_audit`（阶段2.5产出）
 - 最终登记表: {LEDGER_V3_JSON}
+  - 来源：`upload_dir/2_5_ledger_v3.json` 的 `data.ledger_v3`（阶段2.5产出）
 
 ## 输出原则
 

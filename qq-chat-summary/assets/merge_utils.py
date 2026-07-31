@@ -247,80 +247,32 @@ def merge_ledger_deltas(ledger_v1: list, all_deltas: list) -> tuple[list, dict]:
     return ledger, stats
 
 
-# ── 分片消息编号换算 ──────────────────────────────────
+# ── 分片起始编号计算 ──────────────────────────────────
 
-# 分片模式下，每个分片的消息从1开始局部编号（local_id）。
-# 合并时必须把局部编号换算回全局编号，否则重叠区消息会重复/冲突。
+# 分片模式下，分片文本用 format_messages(index_of=全局编号回调) 显示全局编号，
+# 子Agent输出的编号天然全局、跨分片一致，无需 offset 换算。
 # 切片约定: 分片 k（从1起）覆盖全局消息
 #   [ (k-1)*step + 1 , (k-1)*step + CHUNK_SIZE ]，step = CHUNK_SIZE - OVERLAP
-# 换算公式: 局部编号 i ↔ 全局编号 (k-1)*step + i
-
-# 所有需要换算的编号类字段名
-_MSG_ID_FIELDS = (
-    "msg_id",
-    "source_msg_id",
-    "source_msg_ids",
-    "key_message_ids",
-    "noise_msg_ids",
-    "evidence_msg_ids",
-    "match_source_msg_id",
-    "correction_source_msg_id",
-    "conflicting_source_msg_id",
-)
 
 
 def compute_chunk_offsets(chunk_size: int, overlap: int, num_chunks: int) -> list:
-    """返回每个分片的全局偏移量，长度 = num_chunks。
+    """返回每个分片的全局起始偏移量，长度 = num_chunks。
 
     offset_k = (k-1) * (chunk_size - overlap)，分片编号从1起。
+    分片文本用 format_messages(chunk_k, index_of=全局编号回调) 显示全局编号，
+    全局编号 = offset_k + 该消息在分片内的位置。
     """
     step = chunk_size - overlap
     return [(k - 1) * step for k in range(1, num_chunks + 1)]
 
 
-def rebase_msg_ids(obj, offset: int):
-    """递归遍历 dict/list，对全部编号类字段统一加 offset。
+def merge_noise_chunks(upload_dir: str) -> list:
+    """读取全部 1A_noise_chunk_*_msg_ids.json，并集去重。
 
-    - 单值字段 (msg_id, source_msg_id, ...): int 直接加，str 则数字字符串加
-    - 列表字段 (source_msg_ids, key_message_ids, noise_msg_ids, ...): 逐个加
-    原地修改并返回 obj。
-    """
-    if isinstance(obj, dict):
-        for key, value in obj.items():
-            if key in _MSG_ID_FIELDS:
-                obj[key] = _add_offset(value, offset)
-            else:
-                rebase_msg_ids(value, offset)
-    elif isinstance(obj, list):
-        for item in obj:
-            rebase_msg_ids(item, offset)
-    return obj
+    噪音ID已是全局编号（分片文本用 format_messages(index_of=全局编号回调) 显示全局编号），
+    无需 offset 换算，直接并集去重。
 
-
-def _add_offset(value, offset: int):
-    if isinstance(value, int):
-        return value + offset
-    if isinstance(value, str):
-        if value.isdigit():
-            # 保持前导零宽度，如 "0003" + 900 -> "0903"
-            return str(int(value) + offset).zfill(len(value))
-        if value:
-            # 非纯数字ID（如 HTML 分片的 "c000001"）无法换算，警告并跳过
-            import warnings
-            warnings.warn(
-                f"无法换算非数字消息ID: {value!r}（分片偏移 {offset} 未应用）",
-                RuntimeWarning,
-            )
-        return value
-    if isinstance(value, list):
-        return [_add_offset(v, offset) for v in value]
-    return value
-
-
-def merge_noise_chunks(upload_dir: str, chunk_size: int, overlap: int) -> list:
-    """读取全部 1A_noise_chunk_*_msg_ids.json，换算全局编号后并集去重。
-
-    输入: upload_dir, 分片参数
+    输入: upload_dir
     输出: 全局去重后的 noise_msg_ids 列表（int，升序）
     """
     import glob
@@ -331,26 +283,12 @@ def merge_noise_chunks(upload_dir: str, chunk_size: int, overlap: int) -> list:
     if not chunk_files:
         return []
 
-    # 解析 chunk_id，按 id 排序计算偏移
-    chunk_ids = []
-    for f in chunk_files:
-        name = os.path.basename(f)
-        cid = int(name.split("_")[3])  # 1A_noise_chunk_{id}_msg_ids.json
-        chunk_ids.append(cid)
-    max_chunk = max(chunk_ids)
-    offsets = compute_chunk_offsets(chunk_size, overlap, max_chunk)
-
     all_ids = []
     for f in chunk_files:
         with open(f, "r", encoding="utf-8") as fh:
             chunk_data = json.load(fh)
-        cid = chunk_data.get("chunk_id")
-        if cid is None:
-            name = os.path.basename(f)
-            cid = int(name.split("_")[3])
-        offset = offsets[cid - 1]
         noise = chunk_data["data"]["noise_msg_ids"]
-        all_ids.extend(_add_offset(noise, offset))
+        all_ids.extend(noise)
 
     # 去重（列表内元素可能混 int/str，统一转 int）
     unique = sorted({int(i) for i in all_ids})

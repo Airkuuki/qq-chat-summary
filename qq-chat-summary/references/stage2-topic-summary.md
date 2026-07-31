@@ -127,7 +127,7 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 
 {TOPIC_MESSAGES}
 
-> 说明：`{TOPIC_MESSAGES}` 由母Agent填充——消息**已剔除该话题的噪音消息**（noise_msg_ids），编号为剔除后从1开始的连续编号。你引用的所有消息编号都基于这个序列。
+> 说明：`{TOPIC_MESSAGES}` 由母Agent填充——消息取自**已剔除噪音的消息**（本话题的噪音已在阶段1B/2前剔除，只删行不重编号），编号为**跳号后的全局编号**。你引用的所有消息编号都基于这个序列，直接使用即可，无需换算。
 
 ---
 

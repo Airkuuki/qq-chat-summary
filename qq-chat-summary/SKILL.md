@@ -43,14 +43,14 @@ description: >
 
 7. **数据持久化铁律**：子Agent返回结果不会自动变成文件。**每个子Agent收到prompt后，必须在自己的执行过程中自行使用Python代码将结果写入 `upload_dir`**，用 `print()` 输出绝对路径。母Agent只做汇总去重，不替子Agent写文件。**不写文件 = 数据丢失。写文件 ≠ 阶段完成——写入后必须回读验证内容（见"阶段完成门槛铁律"）。**
 
-8. **阶段完成门槛铁律**：宣告阶段完成前，必须先 Read `references/stage-completion-gate.md`，按验证清单校验产出文件：**文件存在 + JSON可解析 + 必需字段非空 + 无占位符残留 + 所有已分发子Agent的文件齐全**。验证失败 → **停止流水线，向用户报告失败原因，等待用户决策（重跑/跳过/放弃）**。此规则覆盖"无用户交互"铁律，是唯一允许中途询问用户的例外。写文件 ≠ 完成，内容验证通过才算完成。
+8. **阶段完成门槛铁律**：宣告阶段完成前，必须先 Read `references/stage-completion-gate.md`，按验证清单校验：**所有已分发子Agent都结束任务（Agent 调用返回正常结束信号，不能仅凭文件存在判断） + 文件存在 + JSON可解析 + 必需字段非空 + 无占位符残留 + 子Agent文件齐全**。验证失败 → **停止流水线，向用户报告失败原因，等待用户决策（重跑/跳过/放弃）**。此规则覆盖"无用户交互"铁律，是唯一允许中途询问用户的例外。写文件 ≠ 完成，内容验证通过才算完成。
 
 9. **统一的文件输出规范**：所有产物写入 `upload_dir`（上传文件的同一目录）。
 
    命名规范：
    - `00_chat_formatted.txt` / `00_extraction_result.json` / `00_pipeline_params.json`
    - `1A_noise_msg_ids.json`（direct模式）/ `1A_noise_chunk_{chunk_id}_msg_ids.json`（sharded模式，分片临时文件，由各Agent自行写入，母Agent汇总）
-   - `1B_session_output.json`
+   - `1B_session_output.json`（direct）/ `1B_chunk_{chunk_id}_session.json`（sharded，分片临时文件，母Agent汇总后生成 `1B_session_output.json`）
    - `1_5_merged_topics.json`
    - `2_topic_{topic_id}_output.json` / `2_all_topics_bundle.json`
    - `2_post_ledger_v2.json`
@@ -171,6 +171,39 @@ print(f"[持久化] 全部话题总结汇总 -> {bundle_path}（{len(all_topics)
 入职后 Read 该文档。
 
 ---
+
+### 阶段3后 — 文件清理（程序化）
+
+**目标**：删除分片临时文件，只保留合并后的各阶段产物。
+
+**清理范围**：
+- `1A_noise_chunk_{chunk_id}_msg_ids.json`（噪音分片临时文件，已汇总进 `1A_noise_msg_ids.json`）
+- `1B_chunk_{chunk_id}_session.json`（话题分片临时文件，已汇总进 `1B_session_output.json`）
+
+**保留**：除上述两类外的所有产物（`00_*`、`1A_noise_msg_ids.json`、`1B_session_output.json`、`1_5_merged_topics.json`、`2_topic_*`、`2_all_topics_bundle.json`、`2_post_ledger_v2.json`、`2_5_*`、`FINAL_SUMMARY.md`）。
+
+```python
+import os, glob
+
+upload_dir = "阶段0输出的upload_dir路径"
+
+# 两类分片临时文件（已汇总，可安全删除）
+patterns = [
+    os.path.join(upload_dir, "1A_noise_chunk_*_msg_ids.json"),
+    os.path.join(upload_dir, "1B_chunk_*_session.json"),
+]
+
+removed = []
+for pat in patterns:
+    for f in glob.glob(pat):
+        os.remove(f)
+        removed.append(os.path.basename(f))
+
+print(f"[清理] 删除分片临时文件 {len(removed)} 个:")
+for name in removed:
+    print(f"  - {name}")
+print(f"[清理] 保留的合并产物见 {upload_dir}（FINAL_SUMMARY.md 及各阶段文件）")
+```
 
 ## 参考文档速查
 

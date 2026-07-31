@@ -146,23 +146,23 @@ print(f"  共 {stats['total']} 条: 确认 {stats['entries_confirmed']}, 新增 
 分片预处理：
   · 按 CHUNK_SIZE=1000 切成 10 个分片
   · 相邻分片 OVERLAP=100 条消息重叠
-  · 每个分片内的消息从 1 开始局部编号（local_id）
-  · 同时保留全局编号（global_id）
+  · 每个分片文本用 format_messages(index_of=全局编号回调) 显示全局编号
   ↓
 阶段1B-1：逐分片分析 — 全部10个分片并行调用AI ★
   · 每个分片独立分析，互不依赖
   · 使用 Agent 工具，同时分发10个Agent，每个处理一个分片
   · 每个Agent执行相同的prompt模板（参照 stage1b-topic-split.md 的分片版本）
-  · 输出：分片内话题列表 + 边界标记 + 分片内登记表
+  · 输出：分片内话题列表 + 分片内登记表（编号已是全局编号）
+  · 每个分片写入独立文件 1B_chunk_{chunk_id}_session.json
   ↓
-阶段1B-2：跨分片合并（程序化）
-  · 逐分片按 offset 换算全局编号（rebase_msg_ids，见"分片消息编号换算"）
-  · 相邻分片边界话题缝合
-  · 登记表跨分片合并（去重/标记disputed）
-  · 分配全局 topic_id
+阶段1B-2：分片汇总（程序化）
+  · 收集所有 1B_chunk_*_session.json
+  · 程序化分配全局唯一 topic_id（按片序+片内序号）
+  · 登记表跨分片并集合并（同人同field合并source_msg_ids）
+  · 写入 1B_session_output.json
   ↓
 阶段1B-3：全局一致性审视（1次AI调用）
-  · 跨分片话题关联补漏
+  · **融合跨片重复/延续话题**（重叠区消息导致同一话题被相邻分片各识别一次）
   · 全局 heat_score 校准
   · 登记表矛盾裁决
 ```
@@ -173,46 +173,45 @@ print(f"  共 {stats['total']} 条: 确认 {stats['entries_confirmed']}, 新增 
 
 2. **每个分片使用相同的prompt模板**：但 `{chunk_id}` 和 `{total_chunks}` 变量不同，让AI知道自己处理的是哪个分片。
 
-3. **分片内消息使用 local_id 编号**：从1开始。跨分片合并时，local_id 仅用于分片内引用，最终全局 topic 中使用 global_id。
+3. **分片文本显示全局编号**：用 `format_messages(chunk_k, index_of=全局编号回调)` 生成分片文本，每个分片从自己的全局起始编号开始编号（如分片2从901开始）。子Agent输出的编号（`key_message_ids`/`source_msg_ids`）天然是全局编号，跨分片一致，**无需 offset 换算**。
 
-4. **重叠区域是缝合的关键**：相邻分片重叠100条消息。如果话题A从分片3的尾部跨到分片4的头部，分片3能看到话题A的结尾，分片4能看到话题A的续谈，两者标记 `is_boundary_start/end`，合并阶段通过匹配分缝合。
+4. **重叠区域导致跨片话题重复**：相邻分片重叠100条消息。如果话题A从分片3的尾部跨到分片4的头部，分片3和分片4都会识别到话题A（内容重叠）。**不程序化缝合**——重叠区重复/延续话题由阶段1B-3 的1次AI全局审视融合（AI 看到所有分片话题，识别并合并跨片重复话题）。
 
-### 分片消息编号换算（local_id → global_id）
+### 分片消息编号（全局编号，无需换算）
 
-分片导致消息编号偏移：每个分片从1重新局部编号，但 `format_messages()` 显示的是分片内的 enumerate 序号。合并前必须把局部编号换算为全局编号，否则重叠区消息会重复/冲突。
+分片文本**显示全局编号**：分片 k 的每条消息用 `format_messages(chunk_k, index_of=全局编号回调)` 显示其在全局序列中的编号（如分片2从901开始），子Agent输出的 `key_message_ids`/`source_msg_ids` 天然是全局编号，跨分片一致，**无需 offset 换算**。
 
-**切片约定**：分片 k（从1起）覆盖全局消息 `[ (k-1)*step + 1 , (k-1)*step + CHUNK_SIZE ]`，其中 `step = CHUNK_SIZE - OVERLAP`。
+**切片约定**：分片 k（从1起）覆盖全局消息 `[ (k-1)*step + 1 , (k-1)*step + CHUNK_SIZE ]`，其中 `step = CHUNK_SIZE - OVERLAP`。分片 k 的全局起始编号 = `(k-1)*step + 1`。
 
-**换算公式**：局部编号 i ↔ 全局编号 `(k-1)*step + i`。
+**代码**（`assets/merge_utils.py` / `format_parser.py`）：
+- `compute_chunk_offsets(chunk_size, overlap, num_chunks)` → 返回每片全局起始偏移量 `[0, step, 2*step, ...]`，配合 `format_messages(index_of=...)` 使用
+- `format_messages(messages, index_of=回调)` → 按 `index_of(msg)` 返回的编号显示每条消息。**跳号场景必须用 `index_of`**（`start_idx` 是线性枚举，无法产生跳号）
+- `merge_noise_chunks(upload_dir)` → 读取全部 `1A_noise_chunk_*` 文件，噪音ID已是全局编号，直接并集去重
 
-**代码**（`assets/merge_utils.py`）：
-- `compute_chunk_offsets(chunk_size, overlap, num_chunks)` → 返回每片偏移量 `[0, step, 2*step, ...]`
-- `rebase_msg_ids(obj, offset)` → 递归遍历 dict/list，对全部编号类字段（`source_msg_ids`、`key_message_ids`、`noise_msg_ids`、`evidence_msg_ids`、`match_source_msg_id` 等）统一加 offset，原地修改
-- `merge_noise_chunks(upload_dir, chunk_size, overlap)` → 读取全部 `1A_noise_chunk_*` 文件，按 `chunk_id` 换算全局编号后并集去重
+**噪音剔除发生在分片之后、每个分片内部**：
+1. 按原始消息序列切片（分片k从全局起始编号开始显示）
+2. 阶段1A并发Agent识别各分片噪音 → 产出全局编号的 `1A_noise_chunk_{id}_msg_ids.json`
+3. 母Agent对每个分片**剔除该分片的噪音消息**（将噪音提出）
+4. 剔除后的分片文本传给阶段1B Agent总结话题
 
-**换算时机**：在阶段1B-2缝合/合并**之前**，对每个分片的分片内输出（topics 的 `key_message_ids`、person_ledger 的 `source_msg_ids`）先执行 `rebase_msg_ids(obj, offset_k)` 换算为全局编号。
-
-**1B 噪音物理剔除**：阶段1A产出的 `1A_noise_msg_ids.json` 是**全局编号**。母Agent构建阶段1B分片提示词时，**在下发 `{CHAT_LOG}` 前直接从该分片消息中删除噪音消息**，子Agent无需接收噪音ID。删除后该分片内消息**重新连续编号**，编号是剔除后的序列。
+**剔除规则**：剔除只删消息行，**不重新编号**——被剔除消息的编号直接消失（跳号），其余消息保持原全局编号不变。这样编号始终是全局的、跨分片一致，后续阶段回查原文不会错位。
 
 ```python
-# 母Agent构建某分片的提示词前：
-# 1. 该分片原始局部编号范围: [1, CHUNK_SIZE]，对应全局 [offset_k+1, offset_k+CHUNK_SIZE]
-# 2. 该分片的全局噪音ID: 落在 [offset_k+1, offset_k+CHUNK_SIZE] 内的 noise_msg_ids
-# 3. 剔除这些消息后，剩余消息重新从1连续编号
-clean = [msg for msg in chunk_messages if global_id(msg) not in chunk_noise]
-# 用 format_messages(clean) 生成 {CHAT_LOG}，编号即剔除后连续编号
+# 母Agent剔除某分片噪音的步骤：
+# 1. 建立"msg_id → 全局编号"映射（每条消息在全局序列中的位置）
+#    ⚠️ 用 msg_id（字符串，可哈希）作 key，不要用 NormalizedMessage 对象
+#    （含 list 字段不可哈希，会 TypeError）
+global_id = {m.msg_id: i+1 for i, m in enumerate(all_messages)}
+# 2. 读取该分片的噪音ID（全局编号）
+noise_set = set(chunk_noise_ids)
+# 3. 从该分片消息中删除噪音，保留其余消息（不重排编号）
+clean_chunk = [msg for msg in chunk_messages
+               if global_id[msg.msg_id] not in noise_set]
+# 4. 用 format_messages(clean_chunk, index_of=lambda m: global_id[m.msg_id]) 生成 {CHAT_LOG}
+#    被删编号跳号，其余编号保持全局不变
 ```
 
-**注意**：剔除后子Agent输出的 `key_message_ids`/`source_msg_ids` 是**剔除后序列的局部编号**，合并阶段仍按 `offset_k` 换算为全局编号（换算公式不变，但偏移基准变为"剔除噪音后的全局消息序列"）。
-
-### 跨分片边界话题缝合
-
-相邻分片 (chunk_i, chunk_{i+1}) 的边界话题匹配：
-
-```
-匹配分（0-100）= topic_name相似度(0-40) + 参与人重叠率(0-40) + 内容衔接(0-20)
-阈值 ≥ 50 → 缝合为同一话题
-```
+**stage2 同理**：阶段2单话题的 `{TOPIC_MESSAGES}` 从已剔除噪音的干净消息中切取，编号是**全局编号**（跳号保留），`source_msg_ids`/`key_message_ids` 直接引用全局编号，无需换算。
 
 ## 相关配置参数
 

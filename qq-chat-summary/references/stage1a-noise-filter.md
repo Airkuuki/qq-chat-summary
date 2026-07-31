@@ -16,7 +16,7 @@
 
 3. **判断是否需要分片**：
    - mode == "direct" → 单次调用：读取 `{upload_dir}/00_chat_formatted.txt`，将全部文本填入prompt模板，调用AI。Agent生成结果后**自行写入** `1A_noise_msg_ids.json`。
-   - mode == "sharded" → 分片并行Agent模式：按 CHUNK_SIZE/OVERLAP 切片，每片一个Agent并行处理。**每个Agent必须自行将本分片的噪音识别结果写入独立文件 `1A_noise_chunk_{chunk_id}_msg_ids.json`**。所有Agent完成后，母Agent调用 `merge_utils.merge_noise_chunks()` 汇总所有分片文件（**自动换算全局编号**）并去重。
+   - mode == "sharded" → 分片并行Agent模式：按 CHUNK_SIZE/OVERLAP 切片。**分片文本用 `format_messages(chunk, index_of=全局编号回调)` 显示全局编号**（分片k从 `(k-1)*(CHUNK_SIZE-OVERLAP)+1` 开始编号），每片一个Agent并行处理。**每个Agent必须自行将本分片的噪音识别结果写入独立文件 `1A_noise_chunk_{chunk_id}_msg_ids.json`（噪音ID已是全局编号）**。所有Agent完成后，母Agent调用 `merge_utils.merge_noise_chunks()` 汇总所有分片文件（直接并集去重，无需换算）。
 
 4. 调用AI（单次或多Agent），使用下方prompt模板。
 
@@ -43,13 +43,8 @@
    sys.path.insert(0, str(skill_base / "assets"))
    from merge_utils import merge_noise_chunks
 
-   # 读取分片参数
-   params = json.load(open(os.path.join(upload_dir, "00_pipeline_params.json")))
-   CHUNK_SIZE = params["data"]["CHUNK_SIZE"]
-   OVERLAP = params["data"]["OVERLAP"]
-
-   # 汇总：merge_noise_chunks 内部按 chunk_id 计算偏移并换算为全局编号，再并集去重
-   unique_noise_ids = merge_noise_chunks(upload_dir, CHUNK_SIZE, OVERLAP)
+   # 汇总：噪音ID已是全局编号，直接并集去重（无需 offset 换算）
+   unique_noise_ids = merge_noise_chunks(upload_dir)
 
    # 汇总统计
    all_summaries = []
@@ -76,7 +71,7 @@
    with open(noise_path, "w", encoding="utf-8") as f:
        json.dump(output, f, ensure_ascii=False, indent=2)
    print(f"[持久化] 汇总噪音ID列表 -> {noise_path}")
-   print(f"  共 {len(all_summaries)} 个分片，去重后 {len(unique_noise_ids)} 个全局噪音ID（已换算全局编号）")
+   print(f"  共 {len(all_summaries)} 个分片，去重后 {len(unique_noise_ids)} 个全局噪音ID（已是全局编号，无需换算）")
    ```
 
 6. 输出摘要，声明"阶段1A完成，进入阶段1B..."。
@@ -222,7 +217,7 @@ print(f"[自检] 文件可回读、字段完整、无占位符 → 本Agent完�
 
 **关键**：你必须将本分片的结果写入**独立的、带 chunk_id 的临时文件**，而不是主文件。不可覆盖其他分片的文件。
 
-**⚠️ 编号偏移提醒**：本分片内的消息**从1开始局部编号**，你输出的 `noise_msg_ids` 全部是**局部编号**。合并阶段会按你的 `chunk_id` 自动换算为全局编号，**不要自行猜测或重排编号**——原样输出你在消息列表中看到的编号即可。
+**⚠️ 全局编号**：本分片的消息列表显示的是**全局编号**（分片从全局起始编号开始，如分片2从901开始）。你输出的 `noise_msg_ids` 全部是**全局编号**，母Agent汇总时直接并集去重，**不要自行猜测或重排编号**——原样输出你在消息列表中看到的编号即可。
 
 ```python
 import json, os

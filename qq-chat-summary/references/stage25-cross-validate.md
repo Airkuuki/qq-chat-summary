@@ -14,7 +14,9 @@
 ## 输入
 
 - 登记表（含矛盾标记和修正记录）: {FULL_LEDGER_V2_JSON}
+  - 来源：`upload_dir/2_post_ledger_v2.json` 的 `data.ledger`（阶段2后Delta合并产物）
 - 各话题的性格观察: {ALL_PERSONALITY_OBSERVATIONS_JSON}
+  - 来源：`upload_dir/2_all_topics_bundle.json` 中各话题的 `data.personality_observations` 汇总
 
 ## 任务
 

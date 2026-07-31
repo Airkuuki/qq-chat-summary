@@ -699,15 +699,25 @@ def format_messages(
     *,
     include_ids: bool = True,
     include_time: bool = True,
+    start_idx: int = 1,
+    index_of: Optional[callable] = None,
 ) -> str:
-    """将归一化消息列表格式化为供AI读取的文本"""
+    """将归一化消息列表格式化为供AI读取的文本。
+
+    - start_idx: 线性枚举时的起始编号（默认1）。
+    - index_of: 可选回调 `index_of(msg) -> int`，返回每条消息的显示编号。
+      用于分片/剔除噪音场景：母Agent传入"消息 → 全局编号"映射，
+      剔除噪音后剩余消息保留各自的全局编号（跳号，不重排）。
+      提供 index_of 时忽略 start_idx。
+    """
     lines = []
-    for idx, msg in enumerate(messages, 1):
+    for idx, msg in enumerate(messages, start_idx):
+        display_idx = index_of(msg) if index_of is not None else idx
         ts = msg.timestamp_local or msg.timestamp or ""
         speaker = msg.sender_name or "未知"
         content = msg.content_text or ""
 
-        prefix = f"{idx}. " if include_ids else ""
+        prefix = f"{display_idx}. " if include_ids else ""
         time_part = f"[{ts}] " if (include_time and ts) else ""
 
         if "\n" in content:
