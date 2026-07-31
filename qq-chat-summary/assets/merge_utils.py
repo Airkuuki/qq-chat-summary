@@ -3,6 +3,7 @@
 基于阶段1输出的 related_to + relation_type 合并被打断后又恢复的话题
 """
 import json
+import os
 
 
 def merge_related_topics(topics: list) -> tuple[list, dict]:
@@ -10,52 +11,39 @@ def merge_related_topics(topics: list) -> tuple[list, dict]:
     输入: topics[] (阶段1输出的所有话题，按topic_id排序)
     输出: (merged_topics, merge_log)
     """
-    visited = set()
-    merge_groups = []  # list of list of topics
+    # 索引: topic_id -> topic
+    index = {t["topic_id"]: t for t in topics}
 
-    # 1. 建立合并组
-    for i, topic in enumerate(topics):
-        tid = topic["topic_id"]
-        if tid in visited:
+    # 1. 建立合并组（两遍法，避免 continuation 排在根之前时根被重复加入多个组）
+    #    第一遍: 找出所有根话题（非 continuation）
+    roots = [
+        t for t in topics
+        if t.get("related_to") is None or t.get("relation_type") != "continuation"
+    ]
+    merge_groups = [[root] for root in roots]  # list of list of topics
+
+    #    第二遍: 沿 related_to 链把 continuation 归入其根所在组
+    for topic in topics:
+        if topic.get("relation_type") != "continuation" or topic.get("related_to") is None:
             continue
-
-        if (topic.get("related_to") is None
-                or topic.get("relation_type") != "continuation"):
-            merge_groups.append([topic])
-            visited.add(tid)
-        else:
-            # 沿related_to链回溯找根
-            root_id = topic["related_to"]
-            max_iters = len(topics)
-            iters = 0
-            while iters < max_iters:
-                root_topic = next(
-                    (t for t in topics if t["topic_id"] == root_id), None
-                )
-                if root_topic is None:
-                    break
-                if (root_topic.get("related_to") is None
-                        or root_topic.get("related_to") == root_id):
-                    break
-                root_id = root_topic["related_to"]
-                iters += 1
-
-            # 找到包含 root_id 的 merge_group
-            found = False
-            for group in merge_groups:
-                if any(t["topic_id"] == root_id for t in group):
+        # 回溯到根
+        cur = topic["related_to"]
+        seen = set()
+        while cur is not None and cur not in seen:
+            seen.add(cur)
+            parent = index.get(cur)
+            if parent is None:
+                break
+            if (parent.get("related_to") is None
+                    or parent.get("relation_type") != "continuation"):
+                break  # 找到根
+            cur = parent.get("related_to")
+        # 把 topic 加入根组
+        for group in merge_groups:
+            if group[0]["topic_id"] == cur:
+                if topic["topic_id"] not in [t["topic_id"] for t in group]:
                     group.append(topic)
-                    found = True
-                    break
-            if not found:
-                root_topic = next(
-                    (t for t in topics if t["topic_id"] == root_id), None
-                )
-                if root_topic:
-                    merge_groups.append([root_topic, topic])
-                else:
-                    merge_groups.append([topic])
-            visited.add(tid)
+                break
 
     # 2. 合并判定 + 合并计算
     merged_topics = []
@@ -247,12 +235,123 @@ def merge_ledger_deltas(ledger_v1: list, all_deltas: list) -> tuple[list, dict]:
                 entry["last_updated_stage"] = "stage2"
                 stats["entries_disputed"] += 1
 
-    stats["entries_unchanged"] = len(ledger) - (
-        stats["entries_added"]
-        + stats["entries_confirmed"]
-        + stats["entries_corrected"]
-        + stats["entries_disputed"]
-    )
     stats["total"] = len(ledger)
+    # unchanged = 未被任何delta触碰过的条目数（按条目标识去重，避免同一条目被多种delta
+    # 触碰时重复计数导致负数）
+    touched = {
+        (e["person"], e["field"]) for e in ledger
+        if e.get("last_updated_stage") == "stage2"
+    }
+    stats["entries_unchanged"] = max(0, len(ledger) - len(touched))
 
     return ledger, stats
+
+
+# ── 分片消息编号换算 ──────────────────────────────────
+
+# 分片模式下，每个分片的消息从1开始局部编号（local_id）。
+# 合并时必须把局部编号换算回全局编号，否则重叠区消息会重复/冲突。
+# 切片约定: 分片 k（从1起）覆盖全局消息
+#   [ (k-1)*step + 1 , (k-1)*step + CHUNK_SIZE ]，step = CHUNK_SIZE - OVERLAP
+# 换算公式: 局部编号 i ↔ 全局编号 (k-1)*step + i
+
+# 所有需要换算的编号类字段名
+_MSG_ID_FIELDS = (
+    "msg_id",
+    "source_msg_id",
+    "source_msg_ids",
+    "key_message_ids",
+    "noise_msg_ids",
+    "evidence_msg_ids",
+    "match_source_msg_id",
+    "correction_source_msg_id",
+    "conflicting_source_msg_id",
+)
+
+
+def compute_chunk_offsets(chunk_size: int, overlap: int, num_chunks: int) -> list:
+    """返回每个分片的全局偏移量，长度 = num_chunks。
+
+    offset_k = (k-1) * (chunk_size - overlap)，分片编号从1起。
+    """
+    step = chunk_size - overlap
+    return [(k - 1) * step for k in range(1, num_chunks + 1)]
+
+
+def rebase_msg_ids(obj, offset: int):
+    """递归遍历 dict/list，对全部编号类字段统一加 offset。
+
+    - 单值字段 (msg_id, source_msg_id, ...): int 直接加，str 则数字字符串加
+    - 列表字段 (source_msg_ids, key_message_ids, noise_msg_ids, ...): 逐个加
+    原地修改并返回 obj。
+    """
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key in _MSG_ID_FIELDS:
+                obj[key] = _add_offset(value, offset)
+            else:
+                rebase_msg_ids(value, offset)
+    elif isinstance(obj, list):
+        for item in obj:
+            rebase_msg_ids(item, offset)
+    return obj
+
+
+def _add_offset(value, offset: int):
+    if isinstance(value, int):
+        return value + offset
+    if isinstance(value, str):
+        if value.isdigit():
+            # 保持前导零宽度，如 "0003" + 900 -> "0903"
+            return str(int(value) + offset).zfill(len(value))
+        if value:
+            # 非纯数字ID（如 HTML 分片的 "c000001"）无法换算，警告并跳过
+            import warnings
+            warnings.warn(
+                f"无法换算非数字消息ID: {value!r}（分片偏移 {offset} 未应用）",
+                RuntimeWarning,
+            )
+        return value
+    if isinstance(value, list):
+        return [_add_offset(v, offset) for v in value]
+    return value
+
+
+def merge_noise_chunks(upload_dir: str, chunk_size: int, overlap: int) -> list:
+    """读取全部 1A_noise_chunk_*_msg_ids.json，换算全局编号后并集去重。
+
+    输入: upload_dir, 分片参数
+    输出: 全局去重后的 noise_msg_ids 列表（int，升序）
+    """
+    import glob
+
+    chunk_files = sorted(glob.glob(
+        os.path.join(upload_dir, "1A_noise_chunk_*_msg_ids.json")
+    ))
+    if not chunk_files:
+        return []
+
+    # 解析 chunk_id，按 id 排序计算偏移
+    chunk_ids = []
+    for f in chunk_files:
+        name = os.path.basename(f)
+        cid = int(name.split("_")[3])  # 1A_noise_chunk_{id}_msg_ids.json
+        chunk_ids.append(cid)
+    max_chunk = max(chunk_ids)
+    offsets = compute_chunk_offsets(chunk_size, overlap, max_chunk)
+
+    all_ids = []
+    for f in chunk_files:
+        with open(f, "r", encoding="utf-8") as fh:
+            chunk_data = json.load(fh)
+        cid = chunk_data.get("chunk_id")
+        if cid is None:
+            name = os.path.basename(f)
+            cid = int(name.split("_")[3])
+        offset = offsets[cid - 1]
+        noise = chunk_data["data"]["noise_msg_ids"]
+        all_ids.extend(_add_offset(noise, offset))
+
+    # 去重（列表内元素可能混 int/str，统一转 int）
+    unique = sorted({int(i) for i in all_ids})
+    return unique

@@ -38,7 +38,7 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 根据ai_weight调整总结深度：
 - ai_weight ≥ 70：详细总结（讨论脉络、各方观点、结论/决议、待办事项）
 - ai_weight 40-69：标准总结（讨论脉络 + 主要观点 + 结论）
-- ai_weight < 40：简短总结（1-2句话概括）
+- **ai_weight < 40：跳过本话题的独立总结**——不派发子Agent，阶段3直接使用该话题的 summary_hint
 
 ## 输出格式
 
@@ -127,6 +127,8 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 
 {TOPIC_MESSAGES}
 
+> 说明：`{TOPIC_MESSAGES}` 由母Agent填充——消息**已剔除该话题的噪音消息**（noise_msg_ids），编号为剔除后从1开始的连续编号。你引用的所有消息编号都基于这个序列。
+
 ---
 
 ## 持久化输出指令（最高优先级——不可违反）
@@ -173,6 +175,15 @@ os.makedirs(upload_dir, exist_ok=True)
 with open(path, "w", encoding="utf-8") as f:
     json.dump(output, f, ensure_ascii=False, indent=2)
 print(f"[持久化] 话题{topic_id}「{topic_name}」输出 -> {path}")
+
+# --- 写入后自检（必须执行）---
+import json as _json
+with open(path, "r", encoding="utf-8") as f:
+    _check = _json.load(f)
+assert _check["data"]["topic_id"] == topic_id, "topic_id 不匹配"
+assert _check["data"].get("discussion_flow"), "discussion_flow 为空"
+assert not _json.dumps(_check, ensure_ascii=False).__contains__("<你的"), "检测到未替换的占位符"
+print(f"[自检] 话题{topic_id}文件可回读、字段完整、无占位符 → 本Agent完成")
 ```
 
 必须用你实际的JSON结果替换所有 `<...>` 占位符。**只输出上述Python代码的执行结果和一句简短确认，不要在此之后输出任何其他内容。**

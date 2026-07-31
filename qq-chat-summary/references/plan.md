@@ -33,13 +33,17 @@
   "value": str,
   "source_msg_ids": [int],
   "status": "unverified"|"confirmed"|"disputed"|"verified_by_crosscheck"|"discarded",
+  "context_confidence": "high"|"medium"|"low"|"unreliable",
+  "context_assessment": str,
   "first_seen_stage": str,
   "last_updated_stage": str,
   "notes": str,
   "old_values": [{old_value, corrected_by}],
-  "disputed_versions": [{value, source_msg_id, reported_in}]
+  "disputed_versions": [{value, source_msg_id, reported_in}],
+  "verification_chain": str
 }
 ```
+> 完整字段说明和可信度评定标准见 `person-ledger.md`。
 
 ### 性格观察（Personality Observation）
 ```

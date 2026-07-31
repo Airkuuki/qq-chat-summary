@@ -16,31 +16,47 @@
 
 3. **判断是否需要分片**：
    - mode == "direct" → 单次调用：读取 `{upload_dir}/00_chat_formatted.txt`，将全部文本填入prompt模板，调用AI。Agent生成结果后**自行写入** `1A_noise_msg_ids.json`。
-   - mode == "sharded" → 分片并行Agent模式：按 CHUNK_SIZE/OVERLAP 切片，每片一个Agent并行处理。**每个Agent必须自行将本分片的噪音识别结果写入独立文件 `1A_noise_chunk_{chunk_id}_msg_ids.json`**。所有Agent完成后，母Agent汇总所有分片文件并去重。
+   - mode == "sharded" → 分片并行Agent模式：按 CHUNK_SIZE/OVERLAP 切片，每片一个Agent并行处理。**每个Agent必须自行将本分片的噪音识别结果写入独立文件 `1A_noise_chunk_{chunk_id}_msg_ids.json`**。所有Agent完成后，母Agent调用 `merge_utils.merge_noise_chunks()` 汇总所有分片文件（**自动换算全局编号**）并去重。
 
 4. 调用AI（单次或多Agent），使用下方prompt模板。
 
 5. **持久化输出**（母Agent步骤——仅在 direct 模式或分片汇总时使用）：
-   - **direct 模式**：Agent已自行写入 `1A_noise_msg_ids.json`，母Agent验证文件存在即可。
-   - **sharded 模式**：所有分片Agent各自写入 `1A_noise_chunk_{chunk_id}_msg_ids.json` 后，母Agent执行汇总去重：
+   - **direct 模式**：Agent已自行写入 `1A_noise_msg_ids.json`，母Agent验证文件存在且内容通过门槛（见 `stage-completion-gate.md`）。
+   - **sharded 模式**：所有分片Agent各自写入 `1A_noise_chunk_{chunk_id}_msg_ids.json` 后，母Agent执行汇总：
    ```python
-   import json, os, glob
-   
+   import json, os, sys, glob
+   from datetime import datetime, timezone
+   from pathlib import Path
+
    upload_dir = "阶段0输出的upload_dir路径"
-   
-   # 收集所有分片的噪音ID
-   all_noise_ids = []
+
+   # 定位 assets 目录并导入 merge_utils
+   skill_base = None
+   for candidate in [
+       Path(__file__).resolve().parent.parent,  # 从本文件的 references/../
+       Path.cwd(),
+       Path.home() / ".claude" / "skills" / "qq-chat-summary",
+   ]:
+       if (candidate / "assets" / "merge_utils.py").exists():
+           skill_base = candidate
+           break
+   sys.path.insert(0, str(skill_base / "assets"))
+   from merge_utils import merge_noise_chunks
+
+   # 读取分片参数
+   params = json.load(open(os.path.join(upload_dir, "00_pipeline_params.json")))
+   CHUNK_SIZE = params["data"]["CHUNK_SIZE"]
+   OVERLAP = params["data"]["OVERLAP"]
+
+   # 汇总：merge_noise_chunks 内部按 chunk_id 计算偏移并换算为全局编号，再并集去重
+   unique_noise_ids = merge_noise_chunks(upload_dir, CHUNK_SIZE, OVERLAP)
+
+   # 汇总统计
    all_summaries = []
    for f in sorted(glob.glob(os.path.join(upload_dir, "1A_noise_chunk_*_msg_ids.json"))):
        with open(f, "r", encoding="utf-8") as fh:
-           chunk_data = json.load(fh)
-       all_noise_ids.extend(chunk_data["data"]["noise_msg_ids"])
-       all_summaries.append(chunk_data["data"]["noise_summary"])
-   
-   # 去重
-   unique_noise_ids = sorted(list(set(all_noise_ids)))
-   
-   # 汇总统计
+           all_summaries.append(json.load(fh)["data"]["noise_summary"])
+
    merged_summary = {
        "total_messages": sum(s["total_messages"] for s in all_summaries),
        "noise_count": len(unique_noise_ids),
@@ -50,7 +66,7 @@
    for s in all_summaries:
        for k, v in s.get("noise_by_type", {}).items():
            merged_summary["noise_by_type"][k] = merged_summary["noise_by_type"].get(k, 0) + v
-   
+
    noise_path = os.path.join(upload_dir, "1A_noise_msg_ids.json")
    output = {
        "stage": "1A",
@@ -60,7 +76,7 @@
    with open(noise_path, "w", encoding="utf-8") as f:
        json.dump(output, f, ensure_ascii=False, indent=2)
    print(f"[持久化] 汇总噪音ID列表 -> {noise_path}")
-   print(f"  共 {len(all_noise_ids)} 个标记（去重后 {len(unique_noise_ids)} 个），来自 {len(all_summaries)} 个分片")
+   print(f"  共 {len(all_summaries)} 个分片，去重后 {len(unique_noise_ids)} 个全局噪音ID（已换算全局编号）")
    ```
 
 6. 输出摘要，声明"阶段1A完成，进入阶段1B..."。
@@ -192,11 +208,21 @@ output = {
 with open(noise_path, "w", encoding="utf-8") as f:
     json.dump(output, f, ensure_ascii=False, indent=2)
 print(f"[持久化] 噪音ID列表 -> {noise_path}")
+
+# --- 写入后自检（必须执行）---
+import json as _json
+with open(noise_path, "r", encoding="utf-8") as f:
+    _check = _json.load(f)
+assert isinstance(_check["data"]["noise_msg_ids"], list), "noise_msg_ids 必须是列表"
+assert not _json.dumps(_check, ensure_ascii=False).__contains__("<你的"), "检测到未替换的占位符"
+print(f"[自检] 文件可回读、字段完整、无占位符 → 本Agent完成")
 ```
 
 ### 如果你是 sharded 模式的一个分片Agent（处理 chunk_id = {CHUNK_ID} 的消息分片）：
 
 **关键**：你必须将本分片的结果写入**独立的、带 chunk_id 的临时文件**，而不是主文件。不可覆盖其他分片的文件。
+
+**⚠️ 编号偏移提醒**：本分片内的消息**从1开始局部编号**，你输出的 `noise_msg_ids` 全部是**局部编号**。合并阶段会按你的 `chunk_id` 自动换算为全局编号，**不要自行猜测或重排编号**——原样输出你在消息列表中看到的编号即可。
 
 ```python
 import json, os
@@ -219,6 +245,14 @@ output = {
 with open(noise_path, "w", encoding="utf-8") as f:
     json.dump(output, f, ensure_ascii=False, indent=2)
 print(f"[持久化] 分片{chunk_id}噪音ID列表 -> {noise_path}")
+
+# --- 写入后自检（必须执行）---
+import json as _json
+with open(noise_path, "r", encoding="utf-8") as f:
+    _check = _json.load(f)
+assert isinstance(_check["data"]["noise_msg_ids"], list), "noise_msg_ids 必须是列表"
+assert not _json.dumps(_check, ensure_ascii=False).__contains__("<你的"), "检测到未替换的占位符"
+print(f"[自检] 分片{chunk_id}文件可回读、字段完整、无占位符 → 本Agent完成")
 ```
 
 **为什么必须自行写文件**：母Agent负责的是最终汇总去重，它不会替你写文件。如果你不写，你的分析结果就丢失了。

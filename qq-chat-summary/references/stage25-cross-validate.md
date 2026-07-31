@@ -143,6 +143,7 @@ Read references/personality-analysis.md 获取规则。输出：
 
 ```python
 import json, os
+from datetime import datetime, timezone
 
 upload_dir = "{UPLOAD_DIR}"
 
@@ -152,7 +153,7 @@ upload_dir = "{UPLOAD_DIR}"
 path_cv = os.path.join(upload_dir, "2_5_cross_validation.json")
 output_cv = {
     "stage": "2.5",
-    "timestamp": "{TIMESTAMP}",
+    "timestamp": datetime.now(timezone.utc).isoformat(),
     "data": {
         "adjudications": <你的adjudications>,
         "verified_consistent": <你的verified_consistent>,
@@ -171,7 +172,7 @@ print(f"[持久化] 交叉验证结果 -> {path_cv}")
 path_v3 = os.path.join(upload_dir, "2_5_ledger_v3.json")
 output_v3 = {
     "stage": "2.5",
-    "timestamp": "{TIMESTAMP}",
+    "timestamp": datetime.now(timezone.utc).isoformat(),
     "data": {
         "ledger_v3": <你的ledger_v3>,
         "ledger_v3_summary": <你的ledger_v3_summary>

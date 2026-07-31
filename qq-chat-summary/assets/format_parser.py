@@ -70,7 +70,19 @@ def _ms_to_iso(ts_ms: int) -> str:
 
 
 def _iso_to_local(iso_str: str) -> str:
-    dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+    """ISO时间字符串 → 本地时间字符串。
+
+    带时区（如 "2026-07-27T00:01:00+08:00" 或 Z）→ 转本地时区；
+    无时区（如 XLSX 导出的裸 "2026-07-27 00:01:00"）→ 视为本地时间原样保留。
+    """
+    s = iso_str.strip()
+    if not s:
+        return ""
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        # 无时区的本地时间字符串，原样返回
+        return s
     return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
@@ -301,7 +313,7 @@ def parse_jsonl_chunked(
                 if result is not None:
                     all_messages.append(result)
 
-    all_messages.sort(key=lambda m: m.timestamp)
+    all_messages.sort(key=lambda m: m.timestamp_local)
 
     t0 = all_messages[0].timestamp_local if all_messages else ""
     t1 = all_messages[-1].timestamp_local if all_messages else ""
@@ -344,7 +356,7 @@ def parse_jsonl_single(
             if result is not None:
                 all_messages.append(result)
 
-    all_messages.sort(key=lambda m: m.timestamp)
+    all_messages.sort(key=lambda m: m.timestamp_local)
 
     t0 = all_messages[0].timestamp_local if all_messages else ""
     t1 = all_messages[-1].timestamp_local if all_messages else ""
@@ -488,10 +500,14 @@ def parse_xlsx_format(filepath: str) -> ExtractionResult:
     if "发送者统计" in wb.sheetnames:
         ws_s = wb["发送者统计"]
         for row in ws_s.iter_rows(min_row=2, values_only=True):
-            if row and len(row) >= 5:
-                _, name, uin, uid, _, _ = row
-                if uin is not None:
-                    sender_map[str(uin)] = (uid or "", name or "")
+            # 防御性解包：行可能少于6列，缺列补 None
+            if not row:
+                continue
+            name = row[1] if len(row) > 1 else None
+            uin = row[2] if len(row) > 2 else None
+            uid = row[3] if len(row) > 3 else None
+            if uin is not None:
+                sender_map[str(uin)] = (uid or "", name or "")
 
     if "聊天记录" not in wb.sheetnames:
         wb.close()
@@ -502,12 +518,17 @@ def parse_xlsx_format(filepath: str) -> ExtractionResult:
     participants = {}
 
     for row in ws.iter_rows(min_row=2, values_only=True):
-        if not row or len(row) < 7:
+        if not row or len(row) < 6:
             continue
         seq, time_val, sender_name, uin = row[0], row[1], row[2], row[3]
-        msg_type, content, recalled = row[5], row[6], (row[7] if len(row) > 7 else None)
+        msg_type = row[4] if len(row) > 4 else None
+        content = row[5] if len(row) > 5 else None
+        recalled = row[6] if len(row) > 6 else None
 
-        if recalled and str(recalled) == "是":
+        # recalled 判定：兼容 "是"/True/1/"TRUE" 等变体
+        if recalled is not None and str(recalled).strip().lower() in (
+            "是", "true", "1", "yes",
+        ):
             continue
 
         uin_str = str(uin) if uin is not None else ""
@@ -595,7 +616,8 @@ def parse_html_chunked(
         pos = bracket_start
         in_string = False
         escape_next = False
-        found = False
+        scan_error = False
+        closed = False  # 该数组的 [ 是否闭合到 depth==0
         while pos < len(html_content):
             c = html_content[pos]
             if escape_next:
@@ -618,10 +640,15 @@ def parse_html_chunked(
             elif c == "]":
                 depth -= 1
                 if depth == 0:
+                    closed = True
                     try:
                         maybe_messages = json.loads(html_content[bracket_start:pos + 1])
                     except json.JSONDecodeError:
-                        parse_warnings.append("HTML分片JSON解析错误（已跳过非消息数组）")
+                        # 括号匹配错位/数组截断：跳过该数组，继续扫描后续 messages:[
+                        parse_warnings.append(
+                            f"HTML分片JSON解析错误 @ {bracket_start}（已跳过非消息数组）"
+                        )
+                        scan_error = True
                         break
 
                     if maybe_messages and isinstance(maybe_messages[0], dict):
@@ -634,12 +661,21 @@ def parse_html_chunked(
                                 )
                                 if result is not None:
                                     all_messages.append(result)
-                    found = True
                     break
             pos += 1
-        search_start = pos + 1
 
-    all_messages.sort(key=lambda m: m.timestamp)
+        if not closed:
+            # 数组未闭合（深度始终未归零）：记警告，从当前 messages:[ 之后继续找下一个
+            parse_warnings.append(
+                f"HTML分片数组未闭合 @ {bracket_start}（已跳过该数组）"
+            )
+            search_start = bracket_start + 1
+        elif scan_error:
+            search_start = pos + 1 if pos < len(html_content) else len(html_content)
+        else:
+            search_start = pos + 1
+
+    all_messages.sort(key=lambda m: m.timestamp_local)
 
     t0 = all_messages[0].timestamp_local if all_messages else ""
     t1 = all_messages[-1].timestamp_local if all_messages else ""

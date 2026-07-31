@@ -36,6 +36,9 @@
 1. **所有分片必须同时并行，不是串行**——每个分片一个Agent，一起分发。
 2. 每个Agent使用相同的prompt模板（本文件的分片版本），但 `{chunk_id}` 和 `{total_chunks}` 不同。
 3. 分片内消息使用 local_id 编号（从1开始）。跨分片合并后统一用 global_id。
+4. **⚠️ 编号偏移提醒**：你在本分片内看到的编号是**局部编号**（从1开始）。你输出的 `key_message_ids`、`source_msg_ids` 全部是**局部编号**。合并阶段会按你的 `chunk_id` 自动换算为全局编号，**不要自行猜测或重排编号**——原样输出你在消息列表中看到的编号即可。
+
+**噪音消息已剔除**：母Agent在下发 `{CHAT_LOG}` 前已从你的分片中**物理删除噪音消息**，所以你看到的编号是**剔除噪音后的连续编号**。你无需处理噪音ID。
 
 **当消息量 ≤ 安全阈值时，在单次调用中直接处理全部消息。**
 
@@ -147,6 +150,8 @@ Read references/anti-hallucination.md 获取完整规则。以下为速查：
 
 {CHAT_LOG}
 
+> 说明：`{CHAT_LOG}` 由母Agent填充——消息**已剔除噪音**（noise_msg_ids），编号为剔除后从1开始的连续编号（分片模式为剔除噪音后该分片的局部编号）。
+
 ---
 
 ## 持久化输出指令（最高优先级）
@@ -155,6 +160,7 @@ Read references/anti-hallucination.md 获取完整规则。以下为速查：
 
 ```python
 import json, os
+from datetime import datetime, timezone
 
 upload_dir = "{UPLOAD_DIR}"
 
@@ -164,7 +170,7 @@ upload_dir = "{UPLOAD_DIR}"
 path = os.path.join(upload_dir, "1B_session_output.json")
 output = {
     "stage": "1B",
-    "timestamp": "{TIMESTAMP}",
+    "timestamp": datetime.now(timezone.utc).isoformat(),
     "data": {
         "session_meta": <你的session_meta>,
         "topics": <你的topics>,

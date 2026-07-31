@@ -13,9 +13,16 @@
   "context_assessment": "该条目出现的语境描述（≤50字）",
   "first_seen_stage": "阶段标识",
   "last_updated_stage": "阶段标识",
-  "notes": "补充说明"
+  "notes": "补充说明",
+  "old_values": [{"old_value": "旧值", "corrected_by": "stage2"}],
+  "disputed_versions": [{"value": "矛盾版本", "source_msg_id": 45, "reported_in": "stage2"}],
+  "verification_chain": "stage1B→stage2_topic3_confirmed→stage2.5_verified"
 }
 ```
+
+- `old_values`：修正历史。每次 correction 时把旧值压入，`corrected_by` 记录修正来源阶段。
+- `disputed_versions`：矛盾版本。dispute 时记录冲突值及其来源消息。
+- `verification_chain`：交叉验证链（阶段2.5最终定级时填写），形如 `"stage1B→stage2_topic3_confirmed→stage2.5_verified"`，标记该条目经历的确认路径。
 
 ## context_confidence 评定标准
 
