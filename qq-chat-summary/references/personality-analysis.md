@@ -40,4 +40,4 @@ a) **性格标签**：汇总 traits，consistent_traits 优先，single_observat
 b) **典型行为模式**：汇总 behavior_pattern
 c) **讨论角色倾向**：统计 role_in_discussion 分布
 d) **语气特点**：汇总 tone
-e) **性格画像**：2-3句话综合描述，每条描述必须有 evidence_msg_ids 锚定
+e) **性格画像**：多话题数据（≥2 个话题）写 3–5 句话综合描述；单话题数据写 2–3 句话并标注"[样本量=1]"。每条描述必须有 evidence_msg_ids 锚定

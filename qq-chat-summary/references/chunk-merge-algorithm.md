@@ -1,222 +1,92 @@
-# 话题合并 + Delta合并 — 算法说明
+# 话题合并 + Delta 合并 + 分片算法说明
 
-## 阶段1.5：话题合并（程序化）
+所有程序化步骤均已封装在 `assets/pipeline.py` 与 `assets/merge_utils.py` 中，无需手写内联 Python 代码。
 
-输入：阶段1B输出的 topics[]，输出：合并后的 topics[]
+## 阶段 1.5：话题合并（`pipeline.py merge-topics`）
 
-### 合并规则
+输入：`1B_3_reviewed_topics.json`（分片模式优先）或 `1B_session_output.json`（直接模式）；输出：`1_5_merged_topics.json`。
 
-```
-1. 建立合并组（沿related_to链回溯）
-2. 合并判定：续话题.ai_weight 与 主话题.ai_weight 差距 ≤ 30 → 合并
-3. 合并计算：
-   - heat_score: 按 msg_count 加权平均
-   - ai_weight: 取最高值
-   - participants: 去重并集
-   - time_range: 最早开始 ~ 最晚结束
-4. 分支话题（branch）：不合并，但阶段2透传主话题 summary_hint 作为上下文
-```
+### 算法规则（`assets/merge_utils.py` — `merge_related_topics()`）
 
-### 相关代码
+1. **两遍分组 + 孤儿/成环保护**：
+   - 第一遍收集所有非 `continuation` 根话题。
+   - 第二遍沿 `related_to` 链将 `continuation` 归入根组；若遇到**不存在的父 ID** 或**循环引用**，不再静默丢弃，而是保留为独立话题并在 `merge_log` 记录 `orphan_kept` / `cycle_broken`。
+2. **合并判定**：续话题与主话题 `ai_weight` 差距 ≤ `max_ai_weight_gap`（默认 30）才合并，否则保持分离。
+3. **合并计算**：
+   - `heat_score`：按 `msg_count` 加权平均
+   - `ai_weight`：取最大值
+   - `participants` / `related_persons`：保持顺序去重（`dict.fromkeys`）
+   - `time_range`：解析后的最早开始 ~ 最晚结束
+   - `msg_ids` / `msg_ranges`：合并去重/融合相邻区间
+4. **按时间排序并重映射 `related_to`**：
+   - 全部合并结果按起始时间排序后重新分配 `topic_id = 1..N`。
+   - 同步重映射保留下来的 `branch` 与未合并 `continuation` 话题的 `related_to`（若指向被合并的续话题，则改指向其合并后的主话题新 ID）。
+5. **分支话题（`branch`）**：不合并，由 `pipeline.py prepare-2` 将主话题 `summary_hint` 注入 `parent_topic_hint` 透传给阶段 2。
 
-`assets/merge_utils.py` — `merge_related_topics()`
+### 调用方式
 
-### 持久化代码（母Agent在阶段1.5执行）
-
-```python
-import json, os, sys
-from datetime import datetime, timezone
-from pathlib import Path
-
-upload_dir = "阶段0输出的upload_dir路径"
-
-# 定位 assets 目录并导入 merge_utils
-skill_base = None
-for candidate in [
-    Path(__file__).resolve().parent.parent,
-    Path.cwd(),
-    Path.home() / ".claude" / "skills" / "qq-chat-summary",
-]:
-    if (candidate / "assets" / "merge_utils.py").exists():
-        skill_base = candidate
-        break
-sys.path.insert(0, str(skill_base / "assets"))
-from merge_utils import merge_related_topics
-
-# 读取阶段1B输出
-with open(os.path.join(upload_dir, "1B_session_output.json"), "r", encoding="utf-8") as f:
-    stage1b = json.load(f)
-topics = stage1b["data"]["topics"]
-
-# 合并 continuation 话题
-merged_topics, merge_summary = merge_related_topics(topics)
-
-# 写入 1_5_merged_topics.json
-out_path = os.path.join(upload_dir, "1_5_merged_topics.json")
-with open(out_path, "w", encoding="utf-8") as f:
-    json.dump({
-        "stage": "1.5",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "data": {"topics": merged_topics, "merge_summary": merge_summary}
-    }, f, ensure_ascii=False, indent=2)
-print(f"[持久化] 合并后话题 -> {out_path}")
-print(f"  合并前 {merge_summary['total_topics_before']} 个话题 → 合并后 {merge_summary['total_topics_after']} 个")
+```bash
+python "<SKILL_DIR>/assets/pipeline.py" merge-topics --upload-dir "<UPLOAD_DIR>" [--max-gap 30]
 ```
 
 ---
 
-## 阶段2后：Delta合并（程序化）
+## 阶段 2 后：Delta 合并（`pipeline.py merge-deltas`）
 
-输入：阶段1B person_ledger + 所有阶段2输出的 ledger_delta，输出：ledger v2
+输入：登记表 v1（优先 `1B_3_reviewed_topics.json`，否则 `1B_session_output.json`）+ 全部 `2_topic_*_output.json`（按整数 `topic_id` 排序）；输出：`2_post_ledger_v2.json`。
 
-### 合并规则
+### 算法规则（`assets/merge_utils.py` — `merge_ledger_deltas()`）
 
-```
-1. additions → 新条目加入（同人同field合并source_msg_ids）
-2. confirmations → 确认条目，status升级为 confirmed
-3. corrections → 修正条目，保留 old_values 追溯链
-4. disputes → 标记 disputed，保留所有版本
-```
+1. **`additions`**：新 `(person, field)` 直接加入；若已存在，合并 `source_msg_ids`，并比较标准化后的 `value`——**若值不同则写入 `disputed_versions` 并置 `status="disputed"`**，不再静默忽略冲突。
+2. **`confirmed`**：追加 `match_source_msg_id`；仅当原状态为 `unverified` 时升级为 `confirmed`（不覆盖 `disputed`）。
+3. **`corrections`**：保留 `old_values` 追溯链；若原条目已处于 `disputed`，不覆盖原 `value` 与状态，而是把修正值写入 `disputed_versions` 交阶段 2.5 裁决。安全处理缺失的 `old_value`。
+4. **`disputes`**：追加到 `disputed_versions` 并置 `status="disputed"`。
+5. **未匹配告警**：查找键统一 `strip()`，任何未命中的 `confirmed` / `corrections` / `disputes` 记入 `merge_stats.unmatched_deltas`，并在命令行打印警告。
 
-### 相关代码
+### 调用方式
 
-`assets/merge_utils.py` — `merge_ledger_deltas()`
-
-### 持久化代码（母Agent在阶段2后执行）
-
-```python
-import json, os, sys
-from datetime import datetime, timezone
-from pathlib import Path
-
-upload_dir = "阶段0输出的upload_dir路径"
-
-# 定位 assets 目录并导入 merge_utils
-skill_base = None
-for candidate in [
-    Path(__file__).resolve().parent.parent,
-    Path.cwd(),
-    Path.home() / ".claude" / "skills" / "qq-chat-summary",
-]:
-    if (candidate / "assets" / "merge_utils.py").exists():
-        skill_base = candidate
-        break
-sys.path.insert(0, str(skill_base / "assets"))
-from merge_utils import merge_ledger_deltas
-
-# 读取阶段1B登记表
-with open(os.path.join(upload_dir, "1B_session_output.json"), "r", encoding="utf-8") as f:
-    stage1b = json.load(f)
-ledger_v1 = stage1b["data"]["person_ledger"]
-
-# 收集所有阶段2的 ledger_delta
-all_deltas = []
-for f in sorted(os.listdir(upload_dir)):
-    if f.startswith("2_topic_") and f.endswith("_output.json"):
-        with open(os.path.join(upload_dir, f), "r", encoding="utf-8") as fh:
-            all_deltas.append(json.load(fh)["data"]["ledger_delta"])
-
-# 合并 → ledger v2
-ledger_v2, stats = merge_ledger_deltas(ledger_v1, all_deltas)
-
-# 写入 2_post_ledger_v2.json
-out_path = os.path.join(upload_dir, "2_post_ledger_v2.json")
-with open(out_path, "w", encoding="utf-8") as f:
-    json.dump({
-        "stage": "2post",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "data": {"ledger": ledger_v2, "merge_stats": stats}
-    }, f, ensure_ascii=False, indent=2)
-print(f"[持久化] 登记表v2 -> {out_path}")
-print(f"  共 {stats['total']} 条: 确认 {stats['entries_confirmed']}, 新增 {stats['entries_added']}, "
-      f"修正 {stats['entries_corrected']}, 冲突 {stats['entries_disputed']}")
+```bash
+python "<SKILL_DIR>/assets/pipeline.py" merge-deltas --upload-dir "<UPLOAD_DIR>"
 ```
 
 ---
 
-## 模式B：分片并行处理
+## 分片并行处理与全局编号 `global_id`
 
-当消息量超过安全阈值时启用。分三个阶段，其中阶段1B-1是并行化的核心。
+当消息量 > 1000 条且用户选择分片模式时启用。
 
-### 流程总览
+### 全局编号设计（兼容 TXT 等无 `msg_id` 格式）
 
-```
-原始消息列表（如 10000 条）
+`format_parser.detect_and_parse()` 在过滤与精确时间排序后，为每条消息分配连续整数 `global_id`（`1..N`）。**所有切片、噪音剔除、话题引用均基于 `global_id`，绝不依赖可能为空或重复的原始 `msg_id`。**
+
+```text
+原始消息列表（如 10000 条，global_id = 1..10000）
+  ↓ pipeline.py prepare-1a（CHUNK_SIZE=1000, OVERLAP=100）
+阶段 1A：各分片并行识别噪音 → 写入 1A_noise_chunk_{id}_msg_ids.json
+  ↓ pipeline.py merge-1a（直接并集去重 + 精确 total_messages / noise_count）
+阶段 1B 准备：pipeline.py prepare-1b（先按原始边界切片，再按 global_id 删除噪音行，跳号不重排）
   ↓
-分片预处理：
-  · 按 CHUNK_SIZE=1000 切成 10 个分片
-  · 相邻分片 OVERLAP=100 条消息重叠
-  · 每个分片文本用 format_messages(index_of=全局编号回调) 显示全局编号
-  ↓
-阶段1B-1：逐分片分析 — 全部10个分片并行调用AI ★
-  · 每个分片独立分析，互不依赖
-  · 使用 Agent 工具，同时分发10个Agent，每个处理一个分片
-  · 每个Agent执行相同的prompt模板（参照 stage1b-topic-split.md 的分片版本）
-  · 输出：分片内话题列表 + 分片内登记表（编号已是全局编号）
-  · 每个分片写入独立文件 1B_chunk_{chunk_id}_session.json
-  ↓
-阶段1B-2：分片汇总（程序化）
-  · 收集所有 1B_chunk_*_session.json
-  · 程序化分配全局唯一 topic_id（按片序+片内序号）
-  · 登记表跨分片并集合并（同人同field合并source_msg_ids）
-  · 写入 1B_session_output.json
-  ↓
-阶段1B-3：全局一致性审视（1次AI调用）
-  · **融合跨片重复/延续话题**（重叠区消息导致同一话题被相邻分片各识别一次）
-  · 全局 heat_score 校准
-  · 登记表矛盾裁决
+阶段 1B-1：各分片并行拆解话题（输出 msg_ranges / msg_ids）→ 1B_chunk_{id}_session.json
+  ↓ pipeline.py merge-1b（按整数 chunk_id 排序，remap_chunk_topic_ids 重映射片内 related_to）
+阶段 1B-3：单次 AI 全局一致性审视（见 stage1b3-global-review.md）→ 1B_3_reviewed_topics.json
+  ↓ pipeline.py merge-topics
+阶段 1.5：程序化合并 continuation、按时间重排序并重映射 branch related_to
 ```
 
-### 分片并行处理的关键规则
+### 阶段 2 切片优先级
 
-1. **所有分片必须并行处理，而非串行**：每个分片的分析是一个独立的AI调用，分片之间没有依赖关系。串行处理会导致总耗时 = N × 单分片耗时，并行处理的总耗时 = max(各分片耗时)。
+`pipeline.py prepare-2` 按以下优先级从干净消息中切取单个话题的消息（保持 `global_id` 跳号）：
 
-2. **每个分片使用相同的prompt模板**：但 `{chunk_id}` 和 `{total_chunks}` 变量不同，让AI知道自己处理的是哪个分片。
-
-3. **分片文本显示全局编号**：用 `format_messages(chunk_k, index_of=全局编号回调)` 生成分片文本，每个分片从自己的全局起始编号开始编号（如分片2从901开始）。子Agent输出的编号（`key_message_ids`/`source_msg_ids`）天然是全局编号，跨分片一致，**无需 offset 换算**。
-
-4. **重叠区域导致跨片话题重复**：相邻分片重叠100条消息。如果话题A从分片3的尾部跨到分片4的头部，分片3和分片4都会识别到话题A（内容重叠）。**不程序化缝合**——重叠区重复/延续话题由阶段1B-3 的1次AI全局审视融合（AI 看到所有分片话题，识别并合并跨片重复话题）。
-
-### 分片消息编号（全局编号，无需换算）
-
-分片文本**显示全局编号**：分片 k 的每条消息用 `format_messages(chunk_k, index_of=全局编号回调)` 显示其在全局序列中的编号（如分片2从901开始），子Agent输出的 `key_message_ids`/`source_msg_ids` 天然是全局编号，跨分片一致，**无需 offset 换算**。
-
-**切片约定**：分片 k（从1起）覆盖全局消息 `[ (k-1)*step + 1 , (k-1)*step + CHUNK_SIZE ]`，其中 `step = CHUNK_SIZE - OVERLAP`。分片 k 的全局起始编号 = `(k-1)*step + 1`。
-
-**代码**（`assets/merge_utils.py` / `format_parser.py`）：
-- `compute_chunk_offsets(chunk_size, overlap, num_chunks)` → 返回每片全局起始偏移量 `[0, step, 2*step, ...]`，配合 `format_messages(index_of=...)` 使用
-- `format_messages(messages, index_of=回调)` → 按 `index_of(msg)` 返回的编号显示每条消息。**跳号场景必须用 `index_of`**（`start_idx` 是线性枚举，无法产生跳号）
-- `merge_noise_chunks(upload_dir)` → 读取全部 `1A_noise_chunk_*` 文件，噪音ID已是全局编号，直接并集去重
-
-**噪音剔除发生在分片之后、每个分片内部**：
-1. 按原始消息序列切片（分片k从全局起始编号开始显示）
-2. 阶段1A并发Agent识别各分片噪音 → 产出全局编号的 `1A_noise_chunk_{id}_msg_ids.json`
-3. 母Agent对每个分片**剔除该分片的噪音消息**（将噪音提出）
-4. 剔除后的分片文本传给阶段1B Agent总结话题
-
-**剔除规则**：剔除只删消息行，**不重新编号**——被剔除消息的编号直接消失（跳号），其余消息保持原全局编号不变。这样编号始终是全局的、跨分片一致，后续阶段回查原文不会错位。
-
-```python
-# 母Agent剔除某分片噪音的步骤：
-# 1. 建立"msg_id → 全局编号"映射（每条消息在全局序列中的位置）
-#    ⚠️ 用 msg_id（字符串，可哈希）作 key，不要用 NormalizedMessage 对象
-#    （含 list 字段不可哈希，会 TypeError）
-global_id = {m.msg_id: i+1 for i, m in enumerate(all_messages)}
-# 2. 读取该分片的噪音ID（全局编号）
-noise_set = set(chunk_noise_ids)
-# 3. 从该分片消息中删除噪音，保留其余消息（不重排编号）
-clean_chunk = [msg for msg in chunk_messages
-               if global_id[msg.msg_id] not in noise_set]
-# 4. 用 format_messages(clean_chunk, index_of=lambda m: global_id[m.msg_id]) 生成 {CHAT_LOG}
-#    被删编号跳号，其余编号保持全局不变
-```
-
-**stage2 同理**：阶段2单话题的 `{TOPIC_MESSAGES}` 从已剔除噪音的干净消息中切取，编号是**全局编号**（跳号保留），`source_msg_ids`/`key_message_ids` 直接引用全局编号，无需换算。
+1. `topic["msg_ids"]`（最精确，适合严重交错讨论）
+2. `topic["msg_ranges"]`（闭区间列表，如 `[[12, 35], [60, 74]]`）
+3. `time_range` 回退（仅兼容缺少前两项的旧输出，会打印警告）
 
 ## 相关配置参数
 
-| 参数 | 值 | 说明 |
-|------|-----|------|
-| CHUNK_SIZE | 1000 | 分片模式每片消息数 |
-| OVERLAP | 100 | 相邻分片重叠消息数 |
-| MERGE_AI_WEIGHT_GAP | 30 | continuation话题合并的ai_weight最大差距 |
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `CHUNK_SIZE` | 1000 | 分片模式每片消息数 |
+| `OVERLAP` | 100 | 相邻分片重叠消息数 |
+| `MERGE_AI_WEIGHT_GAP` | 30 | `continuation` 合并的最大 `ai_weight` 差距 |
+| `LOW_AI_WEIGHT_THRESHOLD` | 40 | 低于此值跳过阶段 2 独立总结 |
+| `HIGH_AI_WEIGHT_THRESHOLD` | 70 | 高于此值做详细总结 |

@@ -6,12 +6,34 @@
 
 ## 数据结构
 
+### 消息（NormalizedMessage）
+```
+{
+  "msg_id": str,
+  "global_id": int,        // 过滤排序后分配的全局连续编号（1..N）
+  "timestamp": str,
+  "timestamp_local": str,  // 保留原消息自带时区偏移
+  "sender_uid": str,
+  "sender_uin": str,
+  "sender_name": str,
+  "content_text": str,
+  "content_type": str,
+  "is_recalled": bool,
+  "is_system": bool,
+  "mentions": [str],
+  "reply_to": str|null,
+  "resources": [{type, filename, url}]
+}
+```
+
 ### 话题（Topic）
 ```
 {
   "topic_id": int,
   "topic_name": str,
   "time_range": str,
+  "msg_ranges": [[int, int]],  // 全局编号闭区间列表（阶段2精确切片依据）
+  "msg_ids": [int],            // 可选，严重交错时直接给精确全局编号列表
   "msg_count": int,
   "participants": [str],
   "heat_score": int (0-100),
@@ -66,8 +88,9 @@
 | OVERLAP_RATIO | 0.1 | 重叠比例（优先于OVERLAP） |
 | CONTEXT_SAFE_LIMIT | 根据模型调整 | 直接模式阈值 |
 | MERGE_AI_WEIGHT_GAP | 30 | continuation话题合并的ai_weight最大差距 |
-| LOW_AI_WEIGHT_THRESHOLD | 40 | 低于此值跳过阶段2独立总结 |
-| HIGH_AI_WEIGHT_THRESHOLD | 70 | 高于此值做详细总结 |
+| `LOW_AI_WEIGHT_THRESHOLD` | 40 | 低于此值跳过阶段2独立总结 |
+| `HIGH_AI_WEIGHT_THRESHOLD` | 70 | 高于此值做详细总结 |
+| `include_recalled` | `False` | 默认跳过撤回消息并在 `recalled_count` 中统计 |
 
 ## heat_score 权重
 - 消息密度: 40%

@@ -11,6 +11,16 @@
 3. 不新增任何事实，不修改 value 内容（只做裁决）
 4. 语境可信度评定参考 references/person-ledger.md 中的标准
 
+## 操作步骤
+
+1. 读取 `2_post_ledger_v2.json` 的 `data.ledger` 与 `2_all_topics_bundle.json` 中各话题的 `personality_observations`。
+2. 调用 AI 完成裁决与审计，自行写入 `2_5_cross_validation.json` 与 `2_5_ledger_v3.json`。
+3. 运行门槛验证：
+   ```bash
+   python "<SKILL_DIR>/assets/pipeline.py" verify --upload-dir "<UPLOAD_DIR>" --stage 2.5
+   ```
+   通过后声明 `[阶段 2.5 完成] → 进入阶段 3...`。
+
 ## 输入
 
 - 登记表（含矛盾标记和修正记录）: {FULL_LEDGER_V2_JSON}
@@ -31,7 +41,7 @@
 
 综合所有话题中的出现情况，对每条登记做最终可信度定级：
 - 如果 ≥2个话题中确认且语境一致 → 可升级（low→medium, medium→high）
-- 如果仅1次提及且语境不明确 → 保持 low 或降级
+- 如果仅 1 次提及且语境不明确 → 保持 `low` 或降级；若全会话未再出现矛盾证据，可在 `ledger_v3` 中保留为 `verified_by_crosscheck`（`context_confidence: "low"`）或标记为待核实，并在 `context_assessment` 中写明“仅提及 1 次”，避免无故静默丢失
 - 如果出现在明显的玩笑语境中 → unreliable
 
 ### 3. 交叉验证 confirmed 条目
@@ -183,6 +193,13 @@ output_v3 = {
 with open(path_v3, "w", encoding="utf-8") as f:
     json.dump(output_v3, f, ensure_ascii=False, indent=2)
 print(f"[持久化] 最终登记表 -> {path_v3}")
+
+# --- 写入后自检 ---
+for p in (path_cv, path_v3):
+    with open(p, "r", encoding="utf-8") as f:
+        chk = json.load(f)
+    assert "<你的" not in json.dumps(chk, ensure_ascii=False), f"{p} 检测到未替换占位符"
+print("[自检] 阶段2.5两份输出可回读、无占位符 → 本Agent完成")
 ```
 
 必须用你实际的JSON结果替换所有 `<...>` 占位符。
