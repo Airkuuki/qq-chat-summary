@@ -1029,7 +1029,41 @@ def parse_html_chunked(
 
 # ── formatting ───────────────────────────────────────────
 
-def _format_reply_snippet(reply_to: str, max_len: int = 120) -> str:
+_CHAR_REPEAT_RE = re.compile(r"(\S)\1{9,}")
+_COMPACT_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::\d{2})?$")
+
+
+def _collapse_repeated_text(text: str) -> str:
+    """折叠单条消息内的刷屏重复字符（≥10连发）与重复行（≥4连行）。"""
+    if not text:
+        return text
+    collapsed_chars = _CHAR_REPEAT_RE.sub(
+        lambda m: f"{m.group(1) * 4}[×{len(m.group(0))}]",
+        text,
+    )
+    if "\n" not in collapsed_chars:
+        return collapsed_chars
+
+    raw_lines = collapsed_chars.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(raw_lines):
+        line = raw_lines[i]
+        j = i + 1
+        while j < len(raw_lines) and raw_lines[j] == line:
+            j += 1
+        count = j - i
+        if line.strip() and count >= 4:
+            out.append(line)
+            out.append(line)
+            out.append(f"[同上行重复×{count}]")
+        else:
+            out.extend(raw_lines[i:j])
+        i = j
+    return "\n".join(out)
+
+
+def _format_reply_snippet(reply_to: str, max_len: int = 50) -> str:
     flat = re.sub(r"\s+", " ", reply_to).strip()
     if len(flat) > max_len:
         flat = flat[:max_len].rstrip() + "..."
@@ -1056,6 +1090,9 @@ def format_messages(
     include_mentions: bool = True,
     include_resources: bool = True,
     include_recalled_tag: bool = True,
+    compact: bool = False,
+    collapse_repeats: bool = False,
+    reply_max_len: int = 50,
     start_idx: int = 1,
     index_of: Optional[Callable[[NormalizedMessage], int]] = None,
 ) -> str:
@@ -1065,21 +1102,63 @@ def format_messages(
     - index_of: 可选回调 `index_of(msg) -> int`，返回每条消息的显示编号。
       剔除噪音/切片场景推荐传入 `lambda m: m.global_id`，保留跳号不重排。
       提供 index_of 时忽略 start_idx。
+    - compact: 为 True 时启用省 token 模式（日期头 `=== YYYY-MM-DD ===`、
+      仅在分钟变化时输出 `[HH:MM]`、连续编号同发言人折叠为 `↳`、并默认折叠刷屏重复）。
     """
-    lines = []
+    do_collapse = collapse_repeats or compact
+    lines: list[str] = []
+    last_date: Optional[str] = None
+    last_hm: Optional[str] = None
+    last_speaker: Optional[str] = None
+    last_display_idx: Optional[int] = None
+
     for idx, msg in enumerate(messages, start_idx):
         display_idx = index_of(msg) if index_of is not None else idx
         ts = msg.timestamp_local or msg.timestamp or ""
         speaker = msg.sender_name or "未知"
         content = msg.content_text or ""
+        if do_collapse:
+            content = _collapse_repeated_text(content)
 
         prefix = f"{display_idx}. " if include_ids else ""
-        time_part = f"[{ts}] " if (include_time and ts) else ""
+        time_part = ""
+        speaker_display = speaker
+
+        if compact:
+            m = _COMPACT_TS_RE.match(ts) if ts else None
+            if m:
+                cur_date, cur_hm = m.group(1), m.group(2)
+                if cur_date != last_date:
+                    lines.append(f"=== {cur_date} ===")
+                    last_date = cur_date
+                    last_hm = None
+                    last_speaker = None
+                    last_display_idx = None
+                if include_time and cur_hm != last_hm:
+                    time_part = f"[{cur_hm}] "
+                    last_hm = cur_hm
+            elif include_time and ts:
+                time_part = f"[{ts}] "
+
+            if (
+                last_speaker is not None
+                and speaker == last_speaker
+                and last_display_idx is not None
+                and display_idx == last_display_idx + 1
+            ):
+                speaker_display = "↳"
+            else:
+                speaker_display = speaker
+            last_speaker = speaker
+            last_display_idx = display_idx
+        else:
+            time_part = f"[{ts}] " if (include_time and ts) else ""
+
         recalled_part = "[已撤回] " if (include_recalled_tag and msg.is_recalled) else ""
 
         extras: list[str] = []
         if include_reply and msg.reply_to:
-            extras.append(f"[回复 {_format_reply_snippet(msg.reply_to)}]")
+            extras.append(f"[回复 {_format_reply_snippet(msg.reply_to, max_len=reply_max_len)}]")
         if include_mentions and msg.mentions:
             missing_mentions = [
                 f"@{m}" for m in msg.mentions if m and f"@{m}" not in content
@@ -1092,14 +1171,18 @@ def format_messages(
                 extras.append(res_tag)
 
         extra_prefix = (" ".join(extras) + " ") if extras else ""
+        head_sep = f"{speaker_display} " if speaker_display == "↳" else f"{speaker_display}: "
 
         if "\n" in content:
-            lines.append(f"{prefix}{time_part}{speaker}: {recalled_part}{extra_prefix}".rstrip())
+            lines.append(f"{prefix}{time_part}{head_sep}{recalled_part}{extra_prefix}".rstrip())
             for cl in content.split("\n"):
                 lines.append(f"  {cl}")
         else:
             body = f"{recalled_part}{extra_prefix}{content}".rstrip()
-            lines.append(f"{prefix}{time_part}{speaker}: {body}" if body else f"{prefix}{time_part}{speaker}:")
+            if body:
+                lines.append(f"{prefix}{time_part}{head_sep}{body}")
+            else:
+                lines.append(f"{prefix}{time_part}{head_sep}".rstrip())
     return "\n".join(lines)
 
 

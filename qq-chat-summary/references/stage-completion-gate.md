@@ -21,7 +21,7 @@
 ```bash
 python "<SKILL_DIR>/assets/pipeline.py" verify \
   --upload-dir "<UPLOAD_DIR>" \
-  --stage <0|1A|1B|1B3|1.5|2|2post|2.5|3> \
+  --stage <0|1AB|1A|1B|1B3|1.5|2|2post|2.5|3> \
   [--expected-ids "1,2,3"]
 ```
 
@@ -30,14 +30,15 @@ python "<SKILL_DIR>/assets/pipeline.py" verify \
 | 阶段 | `--stage` | 关键产物 | 必须验证 |
 |------|-----------|---------|---------|
 | 0 | `0` | `00_chat_formatted.txt`、`00_extraction_result.json`、`00_pipeline_params.json` | 文本非空；JSON 可解析；`mode` 非 `pending_confirmation` |
-| 1A | `1A` | `1A_noise_msg_ids.json`（direct）或全部 `1A_noise_chunk_{id}_msg_ids.json`（sharded） | `data.noise_msg_ids` 存在；无占位符；sharded 时核对 `--expected-ids` 且所有子 Agent 已结束 |
-| 1B | `1B` | `1B_session_output.json`（sharded 时另查 `1B_chunk_*_session.json`） | `data.topics` 非空；`data.person_ledger` 存在；sharded 时传 `--expected-ids` 且所有子 Agent 已结束 |
+| 1A+1B | `1AB` | `1A_noise_msg_ids.json`、`1B_session_output.json`（sharded 时另查全部 `1A_noise_chunk_*` 与 `1B_chunk_*`） | **默认推荐**：自动对照 `tmp_prompts/1AB_manifest.json` 校验每个分片两份产物齐全、字段有效且汇总主文件通过；确认所有分片子代理均已结束 |
+| 1A | `1A` | （兼容独立模式）`1A_noise_msg_ids.json` 或全部 `1A_noise_chunk_{id}_msg_ids.json` | `data.noise_msg_ids` 存在；无占位符；sharded 时核对 `--expected-ids` 且所有子 Agent 已结束 |
+| 1B | `1B` | （兼容独立模式）`1B_session_output.json` | `data.topics` 非空；`data.person_ledger` 存在；sharded 时传 `--expected-ids` 且所有子 Agent 已结束 |
 | 1B-3 | `1B3` | `1B_3_reviewed_topics.json`（仅 sharded） | `data.topics` 非空；`data.person_ledger`、`data.review_summary` 存在 |
 | 1.5 | `1.5` | `1_5_merged_topics.json` | `data.topics` 非空；`data.merge_summary` 存在 |
 | 2 | `2` | 每个需派发话题的 `2_topic_{id}_output.json` + `2_all_topics_bundle.json` | 自动对照 `tmp_prompts/2_manifest.json` 的 `dispatched_topic_ids`（或手动 `--expected-ids`）；`data.discussion_flow` 非空；**若全部话题 `ai_weight < 40`（`dispatched_topic_ids == []`），允许 `topics` 为空且通过验证** |
 | 2 后 | `2post` | `2_post_ledger_v2.json` | `data.ledger`、`data.merge_stats` 存在 |
 | 2.5 | `2.5` | `2_5_cross_validation.json`、`2_5_ledger_v3.json` | `adjudications`、`personality_audit`、`needs_human_review`、`ledger_v3`、`ledger_v3_summary` 均存在 |
-| 3 | `3` | `FINAL_SUMMARY.md` | 非空；已回填第三部分（无 `<!-- AUTO_PART_3_TOPIC_SUMMARIES -->` 残留）；含“第一部分”至“第七部分”全部标题 |
+| 3 | `3` | `FINAL_SUMMARY.md`、`APPENDIX_TOPICS.md` | 两者均非空；`FINAL_SUMMARY.md` 含 `# ` 一级标题、“一、讨论总览”至“六、待人工复核”全部标题，并包含 `APPENDIX_TOPICS.md` 链接 |
 
 ## 双层验证
 
