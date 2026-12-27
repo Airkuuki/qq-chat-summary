@@ -13,8 +13,11 @@
 
 ## 操作步骤
 
-1. 读取 `2_post_ledger_v2.json` 的 `data.ledger` 与 `2_all_topics_bundle.json` 中各话题的 `personality_observations`。
-2. 调用 AI 完成裁决与审计，自行写入 `2_5_cross_validation.json` 与 `2_5_ledger_v3.json`。
+1. 先运行准备命令（生成字段裁剪、无缩进的 `tmp_prompts/2_5_input.json`，并自动为 `disputed`/`unverified`/有修正或争议历史的条目抽取源消息前后 ±2 行紧凑原文上下文 `evidence_contexts`；若登记表无待核查条目且无性格观察，会自动直通生成 `2_5_*.json` 并跳过本次 AI 调用）：
+   ```bash
+   python "<SKILL_DIR>/assets/pipeline.py" prepare-25 --upload-dir "<UPLOAD_DIR>" [--context-window 2]
+   ```
+2. 若未被跳过，则读取 `tmp_prompts/2_5_input.json`（无需再读整份 `2_all_topics_bundle.json`），完成裁决与审计后自行写入 `2_5_cross_validation.json` 与 `2_5_ledger_v3.json`。
 3. 运行门槛验证：
    ```bash
    python "<SKILL_DIR>/assets/pipeline.py" verify --upload-dir "<UPLOAD_DIR>" --stage 2.5
@@ -23,10 +26,9 @@
 
 ## 输入
 
-- 登记表（含矛盾标记和修正记录）: {FULL_LEDGER_V2_JSON}
-  - 来源：`upload_dir/2_post_ledger_v2.json` 的 `data.ledger`（阶段2后Delta合并产物）
-- 各话题的性格观察: {ALL_PERSONALITY_OBSERVATIONS_JSON}
-  - 来源：`upload_dir/2_all_topics_bundle.json` 中各话题的 `data.personality_observations` 汇总
+- 登记表（含矛盾标记和修正记录）: `tmp_prompts/2_5_input.json` 的 `data.ledger_v2`
+- 各话题的性格观察: `tmp_prompts/2_5_input.json` 的 `data.personality_observations`
+- 争议/未验证条目原文上下文（`±2` 行紧凑格式，合并重叠区间）: `tmp_prompts/2_5_input.json` 的 `data.evidence_contexts`（含 `range`、`anchor_msg_ids`、`text`）
 
 ## 任务
 
@@ -201,5 +203,7 @@ for p in (path_cv, path_v3):
     assert "<你的" not in json.dumps(chk, ensure_ascii=False), f"{p} 检测到未替换占位符"
 print("[自检] 阶段2.5两份输出可回读、无占位符 → 本Agent完成")
 ```
+
+> **输出约束**：不要在回复文本中复述 JSON 内容，仅返回上面一行 `[自检] ... → 本Agent完成`。
 
 必须用你实际的JSON结果替换所有 `<...>` 占位符。

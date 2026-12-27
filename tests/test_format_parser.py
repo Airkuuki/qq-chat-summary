@@ -221,6 +221,48 @@ class TestFormatParser(unittest.TestCase):
         self.assertEqual(len(res.participants), 1)
         self.assertEqual(res.messages[0].global_id, 1)
 
+    def test_format_messages_compact_date_headers_repeat_folding_and_speaker_fold(self):
+        msgs = [
+            fp.NormalizedMessage(
+                global_id=1,
+                timestamp_local="2026-07-27 14:32:10",
+                sender_name="张三",
+                content_text="哈哈哈哈哈哈哈哈哈哈哈哈",  # 12 个哈 → 折叠
+                reply_to="李四: " + "这是一段很长的引用内容" * 5,
+            ),
+            fp.NormalizedMessage(
+                global_id=2,
+                timestamp_local="2026-07-27 14:32:25",
+                sender_name="张三",
+                content_text="重复行\n重复行\n重复行\n重复行\n结尾",
+            ),
+            # 跳号（模拟中间 global_id=3 被噪音剔除），绝不能折叠发言人
+            fp.NormalizedMessage(
+                global_id=4,
+                timestamp_local="2026-07-27 14:33:01",
+                sender_name="张三",
+                content_text="跳号后",
+            ),
+            # 跨天重置日期头、分钟与发言人
+            fp.NormalizedMessage(
+                global_id=5,
+                timestamp_local="2026-07-28 14:33:05",
+                sender_name="张三",
+                content_text="第二天",
+            ),
+        ]
+        out = fp.format_messages(msgs, compact=True, index_of=lambda m: m.global_id)
+        self.assertIn("=== 2026-07-27 ===", out)
+        self.assertIn("=== 2026-07-28 ===", out)
+        self.assertIn("1. [14:32] 张三:", out)
+        self.assertIn("哈哈哈哈[×12]", out)
+        self.assertIn("...", out)  # reply 截断到 50 字符
+        self.assertIn("2. ↳", out)  # 连续编号 + 同分钟 + 同发言人折叠
+        self.assertIn("[同上行重复×4]", out)
+        self.assertIn("4. [14:33] 张三: 跳号后", out)  # 跳号不折叠发言人
+        self.assertIn("5. [14:33] 张三: 第二天", out)  # 跨天不折叠发言人
+        self.assertNotIn("14:32:10", out)  # 省略秒
+
 
 if __name__ == "__main__":
     unittest.main()

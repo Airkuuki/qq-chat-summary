@@ -44,7 +44,7 @@ python "<SKILL_DIR>/assets/pipeline.py" preprocess \
 python "<SKILL_DIR>/assets/pipeline.py" verify --upload-dir "<UPLOAD_DIR>" --stage 0
 ```
 
-验证通过后输出统计信息（必须显式输出 `upload_dir` 绝对路径），声明 `[阶段 0 完成] → 进入阶段 1A...`。
+验证通过后输出统计信息（必须显式输出 `upload_dir` 绝对路径），声明 `[阶段 0 完成] → 进入阶段 1A+1B...`。
 
 ## 产物清单
 

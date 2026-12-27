@@ -2,18 +2,24 @@
 
 ## 操作步骤
 
-1. 运行准备命令，为所有 `ai_weight >= 40` 的话题精确切取干净消息（优先使用 `msg_ids` / `msg_ranges`，兼容缺失时回退 `time_range` 并打印警告）、默认按参与者裁剪登记表快照，并为 `branch` 话题生成父话题 `parent_topic_hint`：
+1. 运行准备命令，为所有 `ai_weight >= 40` 的话题精确切取干净消息（优先使用 `msg_ids` / `msg_ranges`，兼容缺失时回退 `time_range` 并打印警告），并按**总消息数阈值**自动打包为批次（默认 `--batch-max-messages 2000`；不超过阈值时仅生成 **1 批**，由单个子代理顺序处理全部话题；超过阈值时自动拆为多批防止撑爆上下文）：
    ```bash
-   python "<SKILL_DIR>/assets/pipeline.py" prepare-2 --upload-dir "<UPLOAD_DIR>"
+   python "<SKILL_DIR>/assets/pipeline.py" prepare-2 --upload-dir "<UPLOAD_DIR>" [--batch-max-messages 2000]
    ```
-   产物：`tmp_prompts/2_manifest.json`（含 `dispatched_topic_ids` 与 `skipped_topic_ids`）以及每个需派发话题的 `tmp_prompts/2_topic_{topic_id}.json`。
-   （如需强制传入全量登记表，可加 `--full-ledger`。）
+   产物：
+   - `tmp_prompts/2_manifest.json`（含 `total_batches`、`batches`、`dispatched_topic_ids`、`skipped_topic_ids`）
+   - `tmp_prompts/2_batch_{batch_id}.json`（该批 `topic_ids`、并集裁剪后的 `ledger_snapshot`、`topic_files` 列表）
+   - `tmp_prompts/2_topic_{topic_id}.json`（单话题精确消息、`parent_topic_hint`、元数据）
 
-2. 并行派发：
+   （可选参数：`--batch-max-messages 0` 强制单子代理不拆批；`--full-ledger` 传入全量登记表。）
+
+2. 派发执行：
    - 若 `dispatched_topic_ids` 为空（全部话题 `ai_weight < 40`），跳过派发直接执行 `bundle-2`。
-   - 否则**一次性并行分发**所有 `dispatched_topic_ids` 对应的独立子 Agent（不可串行）。每个子 Agent 读取对应的 `tmp_prompts/2_topic_{topic_id}.json`，将结果**自行写入** `2_topic_{topic_id}_output.json`。
+   - 若 `total_batches == 1`：只派发 **1 个**子代理，按 `2_batch_1.json` 的 `topic_ids` 顺序逐话题处理。
+   - 若 `total_batches > 1`：**一次性并行分发** `total_batches` 个批处理子代理（每批 1 个），各自顺序处理本批 `topic_ids`。
+   - **断点续跑**：子代理每完成 1 个话题必须**立即写入** `2_topic_{topic_id}_output.json` 并自检；重跑时若某话题输出文件已存在且自检通过，可直接跳过。
 
-3. 汇总与验证：确认所有已分发子 Agent 返回 `[自检]` 确认后执行：
+3. 汇总与验证：确认所有批处理子代理返回 `[自检]` 确认（含本批完成的话题 ID 清单）后执行：
    ```bash
    python "<SKILL_DIR>/assets/pipeline.py" bundle-2 --upload-dir "<UPLOAD_DIR>"
    python "<SKILL_DIR>/assets/pipeline.py" verify --upload-dir "<UPLOAD_DIR>" --stage 2
@@ -22,13 +28,16 @@
 
 ---
 
-## 角色（Prompt模板——发送给AI的内容）
+## 角色（Prompt 模板——发送给批处理子代理）
 
-你是一个群聊总结助手。以下是群聊中一个话题的完整消息。请做聚焦总结，校对个人信息登记表，并记录参与者的性格行为观察。
+你是阶段 2 的群聊总结助手，负责批次 `{batch_id}/{total_batches}`（话题列表：`{batch_topic_ids}`）。
+请**逐个话题依次读取对应的 `tmp_prompts/2_topic_{topic_id}.json` → 完成分析 → 立即写入 `2_topic_{topic_id}_output.json` 并自检**，完成后再处理下一个话题。
+
+> **关键防锚定规则**：在同一子代理中连续处理多个话题时，分析当前话题的 `personality_observations` **必须只依据当前话题消息中的具体言论（`evidence_msg_ids`）**，严禁把上一话题的性格标签或行为模式未经当前话题验证就直接沿用！
 
 ## 防幻觉铁律
 
-Read references/anti-hallucination.md 获取完整规则。速查：
+Read `references/anti-hallucination.md` 获取完整规则。速查：
 
 1. 禁止推断个人属性
 2. 每一条关于"某人是什么/做了什么/说了什么"的陈述，必须标注来源消息编号
@@ -36,34 +45,22 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 4. 不确定的信息标注为"A自称/认为"
 5. 消息未覆盖的细节用"未提及"留白
 6. 不要把发言人 A 说的话归到发言人 B 头上
-7. 性格特征必须基于本话题具体言论推断，每项 trait 必须有 `evidence_msg_ids` 锚定。不得使用星座、MBTI 等外部归类体系
+7. 性格特征必须基于**当前话题**具体言论推断，每项 trait 必须有 `evidence_msg_ids` 锚定。不得使用星座、MBTI 等外部归类体系
 8. 噪音消息已在预处理中剔除，无需重复过滤
 
-## 话题信息
+## 本批输入
 
-- 话题 ID: {topic_id}
-- 话题名: {topic_name}
-- 时间: {time_range}
-- 参与人数: {participant_count}
-- AI 总结权重: {ai_weight}
+- 批处理清单文件：`{BATCH_FILE_PATH}`（紧凑 JSON，包含 `topic_ids`、`topic_files` 与本批参与者并集裁剪后的 `ledger_snapshot`；**只在此文件读取一次登记表快照**）
+- 逐话题数据文件：按 `topic_files` 顺序逐一读取（紧凑 JSON，内含 `topic_id`、`topic_name`、`time_range`、`participant_count`、`ai_weight`、`parent_topic_hint`、`messages_text`；不再重复携带 `ledger_snapshot`）
 
-## 主话题背景（仅 `branch` 分支话题有值，否则为"无"）
-
-{PARENT_TOPIC_HINT}
-
-## 当前登记表快照（已按本话题参与者筛选，请逐条校对）
-
-检查本话题中是否出现了与以下条目相关的新证据（确认 / 修正 / 新增 / 矛盾）：
-
-{LEDGER_SNAPSHOT}
-
-## 总结要求
+## 总结要求（按每个话题自身的 `ai_weight` 调整）
 
 - `ai_weight ≥ 70`：`detailed` 详细总结（讨论脉络、各方观点、结论/决议、待办事项）
 - `ai_weight 40–69`：`standard` 标准总结（讨论脉络 + 主要观点 + 结论）
-- `ai_weight < 40`：已由流水线跳过，不派发子 Agent
+- `ai_weight < 40`：已由流水线跳过，不会出现在批处理清单中
+- 若 `parent_topic_hint` 非空（`branch` 分支话题），将其作为主话题背景参考，不要混淆归属。
 
-## 输出格式
+## 单个话题输出格式
 
 ```json
 {
@@ -146,24 +143,20 @@ Read references/anti-hallucination.md 获取完整规则。速查：
 }
 ```
 
-## 该话题的消息
-
-{TOPIC_MESSAGES}
-
-> 说明：编号为**跳号后的全局编号 `global_id`**，直接使用即可。若消息含 `[回复 ...]`、`[提及 ...]`、`[image: ...]`，请一并结合上下文判断归属。
+> 说明：`messages_text` 采用紧凑格式：`=== YYYY-MM-DD ===` 分天、`[HH:MM]` 仅在分钟变化时显示、`↳` 表示与上一条连续编号同发言人（跳号/跨天不折叠）、`[×N]` 为折叠的重复刷屏内容。编号均为**全局编号 `global_id`**，直接使用即可。若消息含 `[回复 ...]`、`[提及 ...]`、`[image: ...]`，请一并结合上下文判断归属。
 
 ---
 
-## 持久化输出指令（最高优先级——不可违反）
+## 逐话题持久化与自检指令（最高优先级——不可违反）
 
-完成总结后，**立即自行写入 `{UPLOAD_DIR}/2_topic_{topic_id}_output.json` 并回读自检**：
+**不要等整批全部做完才写文件！** 每完成一个话题 `topic_id`，立即写入 `{UPLOAD_DIR}/2_topic_{topic_id}_output.json` 并回读自检：
 
 ```python
 import json, os
 from datetime import datetime, timezone
 
 upload_dir = "{UPLOAD_DIR}"
-topic_id = {topic_id}
+topic_id = <当前topic_id>
 path = os.path.join(upload_dir, f"2_topic_{topic_id}_output.json")
 
 output = {
@@ -193,7 +186,7 @@ with open(path, "r", encoding="utf-8") as f:
 assert check["data"]["topic_id"] == topic_id, "topic_id 不匹配"
 assert check["data"].get("discussion_flow"), "discussion_flow 为空"
 assert "<你的" not in json.dumps(check, ensure_ascii=False), "检测到未替换的占位符"
-print(f"[自检] 话题{topic_id}文件可回读、字段完整、无占位符 -> {path} → 本Agent完成")
+print(f"[自检] 话题{topic_id}已落盘校验 -> {path}")
 ```
 
-必须用实际 JSON 值替换占位符。
+本批全部话题写完并通过自检后，**不要在回复中复述任何话题 JSON**，仅返回一行：`[自检] 批次{batch_id}已完成话题 [...] → 本Agent完成`。

@@ -120,4 +120,6 @@ assert "<你的" not in json.dumps(check, ensure_ascii=False), "检测到未替�
 print(f"[自检] 阶段1B-3审视结果已回读校验 -> {out_path} → 本Agent完成")
 ```
 
+> **输出约束**：不要在回复文本中复述 JSON 内容，仅返回上面一行 `[自检] ... → 本Agent完成`。
+
 必须用实际 JSON 值替换占位符。

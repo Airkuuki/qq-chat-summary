@@ -61,17 +61,20 @@ python "<SKILL_DIR>/assets/pipeline.py" merge-deltas --upload-dir "<UPLOAD_DIR>"
 
 ```text
 原始消息列表（如 10000 条，global_id = 1..10000）
-  ↓ pipeline.py prepare-1a（CHUNK_SIZE=1000, OVERLAP=100）
-阶段 1A：各分片并行识别噪音 → 写入 1A_noise_chunk_{id}_msg_ids.json
-  ↓ pipeline.py merge-1a（直接并集去重 + 精确 total_messages / noise_count）
-阶段 1B 准备：pipeline.py prepare-1b（先按原始边界切片，再按 global_id 删除噪音行，跳号不重排）
-  ↓
-阶段 1B-1：各分片并行拆解话题（输出 msg_ranges / msg_ids）→ 1B_chunk_{id}_session.json
-  ↓ pipeline.py merge-1b（按整数 chunk_id 排序，remap_chunk_topic_ids 重映射片内 related_to）
-阶段 1B-3：单次 AI 全局一致性审视（见 stage1b3-global-review.md）→ 1B_3_reviewed_topics.json
+  ↓ pipeline.py prepare-1ab（CHUNK_SIZE=1000, OVERLAP=100）
+阶段 1A+1B（每片 1 个子代理复用，消息只读 1 遍）：
+  · 先执行 1A 噪音清洗 → 写入 1A_noise_chunk_{id}_msg_ids.json
+  · 在同一上下文中跳过刚标记的噪音，执行 1B 话题拆解（含 msg_ranges / msg_ids）→ 写入 1B_chunk_{id}_session.json
+  ↓ pipeline.py merge-1a（并集去重 + 精确 total_messages / noise_count）
+  ↓ pipeline.py merge-1b（按整数 chunk_id 排序，重映射片内 related_to，标记跨片噪音交集提醒）
+阶段 1B-3：独立单次 AI 全局一致性审视（见 stage1b3-global-review.md）→ 1B_3_reviewed_topics.json
   ↓ pipeline.py merge-topics
 阶段 1.5：程序化合并 continuation、按时间重排序并重映射 branch related_to
+  ↓ pipeline.py prepare-2（默认单子代理顺序处理，总消息超 --batch-max-messages=2000 自动拆批）
+阶段 2：逐话题总结（每完成 1 题立即落盘 + 防自我锚定约束）→ 2_topic_{id}_output.json
 ```
+
+> 说明：如遇需要单独重跑 1A 或 1B 的场景，仍兼容使用 `prepare-1a` 与 `prepare-1b`。
 
 ### 阶段 2 切片优先级
 

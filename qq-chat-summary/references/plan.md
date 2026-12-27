@@ -90,6 +90,7 @@
 | MERGE_AI_WEIGHT_GAP | 30 | continuation话题合并的ai_weight最大差距 |
 | `LOW_AI_WEIGHT_THRESHOLD` | 40 | 低于此值跳过阶段2独立总结 |
 | `HIGH_AI_WEIGHT_THRESHOLD` | 70 | 高于此值做详细总结 |
+| `STAGE2_BATCH_MAX_MESSAGES` | 2000 | 阶段2单批总消息上限（未超则仅1个子代理顺序处理；`0` 表示强制单代理不拆批） |
 | `include_recalled` | `False` | 默认跳过撤回消息并在 `recalled_count` 中统计 |
 
 ## heat_score 权重
